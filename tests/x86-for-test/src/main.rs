@@ -1,0 +1,76 @@
+#![windows_subsystem = "windows"]
+use windows::{
+    core::*,
+    Win32::{Foundation::*, System::Threading::GetCurrentProcessId, UI::WindowsAndMessaging::*},
+};
+
+fn main() -> Result<()> {
+    let pid = unsafe { GetCurrentProcessId() };
+    let title = format!("32-bit Test Process (PID: {})", pid);
+
+    unsafe {
+        let instance = HINSTANCE::default();
+        let wc = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            style: CS_HREDRAW | CS_VREDRAW,
+            lpfnWndProc: Some(wndproc),
+            hInstance: instance,
+            lpszClassName: w!("Wow64TestWindow"),
+            ..Default::default()
+        };
+
+        RegisterClassExW(&wc);
+
+        let hwnd = CreateWindowExW(
+            WINDOW_EX_STYLE::default(),
+            w!("Wow64TestWindow"),
+            &HSTRING::from(title),
+            WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            400,
+            300,
+            None,
+            None,
+            Some(instance),
+            None,
+        );
+
+        let mut message = MSG::default();
+        while GetMessageW(&mut message, None, 0, 0).into() {
+            TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
+    }
+
+    Ok(())
+}
+
+extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    unsafe {
+        match msg {
+            WM_CREATE => {
+                CreateWindowExW(
+                    WINDOW_EX_STYLE::default(),
+                    w!("STATIC"),
+                    w!("This is a 32-bit test process.\r\nUse this window to test WOW64 process injection."),
+                    WS_CHILD | WS_VISIBLE,
+                    10,
+                    10,
+                    380,
+                    80,
+                    Some(hwnd),
+                    None,
+                    Some(HINSTANCE::default()),
+                    None,
+                );
+                LRESULT(0)
+            }
+            WM_DESTROY => {
+                PostQuitMessage(0);
+                LRESULT(0)
+            }
+            _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+        }
+    }
+}
