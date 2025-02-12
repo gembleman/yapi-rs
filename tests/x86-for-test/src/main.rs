@@ -6,7 +6,10 @@ use windows::{
 
 fn main() -> Result<()> {
     let pid = unsafe { GetCurrentProcessId() };
+    #[cfg(target_arch = "x86")]
     let title = format!("32-bit Test Process (PID: {})", pid);
+    #[cfg(target_arch = "x86_64")]
+    let title = format!("64-bit Test Process (PID: {})", pid);
 
     unsafe {
         let instance = HINSTANCE::default();
