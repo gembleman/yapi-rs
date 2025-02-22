@@ -24,7 +24,11 @@ use windows::Win32::{
 pub struct YAPICall<R = u64> {
     pub target_process_handle: ProcessHandle,
     pub shell_code_memory: Option<ProcessWriter>,
+
+    #[cfg(target_arch = "x86_64")]
     pub function_address: u64,
+    #[cfg(target_arch = "x86")]
+    pub function_address: u32,
     pub dw64_ret: bool,
     pub timeout: Option<Duration>,
     pub yapi_arch: YapiArch,
@@ -98,7 +102,10 @@ where
         Ok(Self {
             target_process_handle,
             shell_code_memory: None,
+            #[cfg(target_arch = "x86_64")]
             function_address,
+            #[cfg(target_arch = "x86")]
+            function_address: function_address.try_into().unwrap(),
             dw64_ret: false,
             timeout: Some(Duration::from_secs(5)),
             yapi_arch,
@@ -233,6 +240,7 @@ where
                     }
                 }
             }
+            #[cfg(target_arch = "x86_64")]
             Architecture::X64 => {
                 match (self.yapi_arch.target_proc_arch, self.yapi_arch.func_arch) {
                     (Architecture::X86, Architecture::X86) => {
@@ -250,7 +258,7 @@ where
                     }
                     (Architecture::X86, Architecture::X64) => {
                         #[cfg(debug_assertions)]
-                        println!("host is 64bit func is 64");
+                        println!("host is 64bit target is wow64, func is 64");
 
                         pub const K_TMPL_X64_TO_X86: &[u8] = &[
                             0x48, 0x89, 0x4c, 0x24, 0x08, 0x48, 0x83, 0xec, 0x28, 0x48, 0x8b, 0x44,
@@ -298,6 +306,11 @@ where
                     }
                 }
             }
+
+            #[cfg(target_arch = "x86")]
+            Architecture::X64 => {
+                todo!()
+            }
         };
 
         let timeout_ms = self
@@ -314,10 +327,16 @@ where
         }
 
         let result = if self.yapi_arch.host_arch == Architecture::X86 || !self.dw64_ret {
+            #[cfg(debug_assertions)]
+            println!("32bit or dw64_ret is false");
+
             let mut exit_code = 0u32;
             GetExitCodeThread(thread_handle, &mut exit_code)?;
             unsafe { std::mem::transmute_copy(&exit_code) }
         } else {
+            #[cfg(debug_assertions)]
+            println!("64bit and dw64_ret is true");
+
             let mut result: R = R::default();
             ReadProcessMemory(
                 self.target_process_handle.as_raw(),
