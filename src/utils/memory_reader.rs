@@ -168,6 +168,14 @@ pub unsafe fn nt_wow64_read_virtual_memory64(
     buffer_size: u64,
     bytes_read: *mut u64,
 ) -> Result<NTSTATUS> {
+    #[cfg(target_arch = "x86")]
+    if base_address > u32::MAX as u64 {
+        return Err(YapiError::Memory(MemoryError::ReadFailed {
+            address: base_address,
+            size: buffer_size as usize,
+        }));
+    }
+
     let mut bytes_read_32 = 0usize;
 
     unsafe {

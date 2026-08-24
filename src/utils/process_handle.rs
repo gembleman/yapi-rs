@@ -36,7 +36,7 @@ pub struct ProcessHandle {
 
 impl ProcessHandle {
     pub fn new(handle: HANDLE, yapi_arch: YapiArch) -> Result<Self> {
-        let handle = if handle.is_invalid() {
+        let handle = if handle.0.is_null() {
             unsafe { GetCurrentProcess() }
         } else {
             handle
@@ -107,7 +107,7 @@ impl ProcessHandle {
             );
         }
 
-        let stack_size_ptr = if stack_size.is_some() {
+        let committed_stack_size_ptr = if stack_size.is_some() {
             &mut stack_size_value
         } else {
             std::ptr::null_mut()
@@ -126,8 +126,8 @@ impl ProcessHandle {
                 std::ptr::null(),
                 create_suspended,
                 0,
-                stack_size_ptr,
-                stack_size_ptr,
+                std::ptr::null_mut(),
+                committed_stack_size_ptr,
                 start_address as usize,
                 parameter as usize,
                 &mut thread_handle,
@@ -225,7 +225,7 @@ impl ProcessHandle {
 
         let ied: IMAGE_EXPORT_DIRECTORY =
             self.reader.read(module_base + idd.VirtualAddress as u64)?;
-        if ied.NumberOfNames == 0 || ied.NumberOfNames > 10000 {
+        if ied.NumberOfNames == 0 || ied.NumberOfNames > 100_000 {
             return Err(YapiError::Memory(MemoryError::OperationFailed {
                 operation: "get_proc_address: invalid number of names".into(),
             }));
@@ -237,18 +237,28 @@ impl ProcessHandle {
         )?;
 
         for i in 0..ied.NumberOfNames {
-            let func: Vec<u8> = self
+            let func: Vec<u8> = match self
                 .reader
-                .read_array(module_base + name_table[i as usize] as u64, func_name.len())?;
+                .read_array(module_base + name_table[i as usize] as u64, func_name.len())
+            {
+                Ok(v) => v,
+                Err(_) => continue,
+            };
 
             if func == func_name.as_bytes() {
-                let ord: u16 = self
-                    .reader
-                    .read(module_base + ied.AddressOfNameOrdinals as u64 + i as u64 * 2)?;
+                let ord: u16 = match self.reader.read(
+                    module_base + ied.AddressOfNameOrdinals as u64 + i as u64 * 2,
+                ) {
+                    Ok(v) => v,
+                    Err(_) => continue,
+                };
 
-                let rva: u32 = self
-                    .reader
-                    .read(module_base + ied.AddressOfFunctions as u64 + ord as u64 * 4)?;
+                let rva: u32 = match self.reader.read(
+                    module_base + ied.AddressOfFunctions as u64 + ord as u64 * 4,
+                ) {
+                    Ok(v) => v,
+                    Err(_) => continue,
+                };
 
                 return Ok(module_base + (rva as u64));
             }

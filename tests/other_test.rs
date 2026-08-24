@@ -25,7 +25,3 @@ fn test_process_writer() {
         assert_eq!(&read_back, &data);
     }
 }
-
-#[test]
-fn test_module_enumeration() {
-}

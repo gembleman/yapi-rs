@@ -6,7 +6,7 @@ use windows::Win32::{
     System::{
         Diagnostics::Debug::WriteProcessMemory,
         Memory::{
-            MEM_COMMIT, MEM_DECOMMIT, MEM_RESERVE, PAGE_PROTECTION_FLAGS, VirtualAllocEx,
+            MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_PROTECTION_FLAGS, VirtualAllocEx,
             VirtualFreeEx,
         },
     },
@@ -45,7 +45,7 @@ impl ProcessWriter {
             }
 
             if !success.is_ok() || written != size {
-                VirtualFreeEx(process, address.as_ptr(), size, MEM_DECOMMIT)?;
+                VirtualFreeEx(process, address.as_ptr(), 0, MEM_RELEASE)?;
                 return Err(YapiError::Memory(MemoryError::WriteFailed {
                     address: address.as_ptr() as u64,
                     size,
@@ -84,8 +84,8 @@ impl Drop for ProcessWriter {
                 let _ = VirtualFreeEx(
                     self.process.as_raw(),
                     self.address.as_ptr(),
-                    self.size,
-                    MEM_DECOMMIT,
+                    0,
+                    MEM_RELEASE,
                 );
             }
         }

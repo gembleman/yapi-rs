@@ -46,6 +46,7 @@ pub struct YAPICall<R = u64> {
     pub dw64_ret: bool,
     pub timeout: Option<Duration>,
     pub yapi_arch: YapiArch,
+    shell_code_arg_count: Option<usize>,
     pub _phantom: PhantomData<R>,
 }
 
@@ -53,18 +54,6 @@ impl<R> YAPICall<R>
 where
     R: Copy + 'static + Default + std::fmt::Debug,
 {
-    pub fn set_target_proc_arch(&mut self, target_proc_arch: Architecture) {
-        self.yapi_arch.target_proc_arch = target_proc_arch;
-    }
-
-    pub fn set_host_arch(&mut self, host_arch: Architecture) {
-        self.yapi_arch.host_arch = host_arch;
-    }
-
-    pub fn set_func_arch(&mut self, func_arch: Architecture) {
-        self.yapi_arch.func_arch = func_arch;
-    }
-
     pub fn new(
         target_process: HANDLE,
         module_name: &str,
@@ -82,9 +71,11 @@ where
 
         let target_proc_arch = unsafe {
             let mut is_wow64 = FALSE;
-            match IsWow64Process(target_process, &mut is_wow64) {
-                Ok(_) if host_arch == X64 && is_wow64.as_bool() => X86,
-                _ => host_arch,
+            IsWow64Process(target_process, &mut is_wow64).map_err(YapiError::Windows)?;
+            if host_arch == X64 && is_wow64.as_bool() {
+                X86
+            } else {
+                host_arch
             }
         };
 
@@ -113,13 +104,21 @@ where
             }));
         }
 
+        #[cfg(target_arch = "x86")]
+        let function_address = u32::try_from(function_address).map_err(|_| {
+            YapiError::Custom(format!(
+                "function address 0x{function_address:X} exceeds 4GB on a 32-bit host"
+            ))
+        })?;
+
         Ok(Self {
             target_process_handle,
             shell_code_memory: None,
+            shell_code_arg_count: None,
             #[cfg(target_arch = "x86_64")]
             function_address,
             #[cfg(target_arch = "x86")]
-            function_address: function_address.try_into().unwrap(),
+            function_address,
             dw64_ret: false,
             timeout: Some(Duration::from_secs(5)),
             yapi_arch,
@@ -135,7 +134,7 @@ where
         }
 
         unsafe {
-            self.init_shell_code(params.len() as u8)?;
+            self.init_shell_code(params.len())?;
 
             let mut param_buffer = self.prepare_params(params)?;
 
@@ -189,160 +188,66 @@ where
         #[cfg(target_arch = "x86_64")]
         let shell_code_addr = self.shell_code_memory.as_ref().unwrap().address().as_ptr() as u64;
 
-        let (thread_handle, mut bridge_code_mem) = match self.yapi_arch.host_arch {
-            Architecture::X86 => {
-                match (self.yapi_arch.target_proc_arch, self.yapi_arch.func_arch) {
-                    (Architecture::X86, Architecture::X86) => {
-                        #[cfg(debug_assertions)]
-                        println!("host is 32bit func is 32");
-                        let handle = unsafe {
-                            self.target_process_handle.create_thread(
-                                false,
-                                None,
-                                self.shell_code_memory.as_ref().unwrap().address().as_ptr()
-                                    as u64,
-                                param_address as u64,
-                            )
-                        }?;
-                        (handle, None)
-                    }
-                    (Architecture::X64, Architecture::X64) => {
-                        #[cfg(debug_assertions)]
-                        println!("host is wow64 func is 64");
+        let thread_handle = match (self.yapi_arch.func_arch, self.yapi_arch.target_proc_arch) {
+            (Architecture::X64, _) => {
+                #[cfg(target_arch = "x86")]
+                {
+                    return Err(YapiError::Custom(
+                        "calling a 64-bit function requires a 64-bit injector process".to_string(),
+                    ));
+                }
 
-                        pub const X64_CALL: &[u8] = &[
-                            0x55, 0x8b, 0xec, 0x8b, 0x4d, 0x10, 0x8d, 0x55, 0x14, 0x83, 0xec, 0x40,
-                            0x53, 0x56, 0x57, 0x85, 0xc9, 0x7e, 0x15, 0x8b, 0x45, 0x14, 0x8d, 0x55,
-                            0x1c, 0x49, 0x89, 0x45, 0xf0, 0x8b, 0x45, 0x18, 0x89, 0x4d, 0x10, 0x89,
-                            0x45, 0xf4, 0xeb, 0x08, 0x0f, 0x57, 0xc0, 0x66, 0x0f, 0x13, 0x45, 0xf0,
-                            0x85, 0xc9, 0x7e, 0x15, 0x49, 0x83, 0xc2, 0x08, 0x89, 0x4d, 0x10, 0x8b,
-                            0x42, 0xf8, 0x89, 0x45, 0xe8, 0x8b, 0x42, 0xfc, 0x89, 0x45, 0xec, 0xeb,
-                            0x08, 0x0f, 0x57, 0xc0, 0x66, 0x0f, 0x13, 0x45, 0xe8, 0x85, 0xc9, 0x7e,
-                            0x15, 0x49, 0x83, 0xc2, 0x08, 0x89, 0x4d, 0x10, 0x8b, 0x42, 0xf8, 0x89,
-                            0x45, 0xe0, 0x8b, 0x42, 0xfc, 0x89, 0x45, 0xe4, 0xeb, 0x08, 0x0f, 0x57,
-                            0xc0, 0x66, 0x0f, 0x13, 0x45, 0xe0, 0x85, 0xc9, 0x7e, 0x15, 0x49, 0x83,
-                            0xc2, 0x08, 0x89, 0x4d, 0x10, 0x8b, 0x42, 0xf8, 0x89, 0x45, 0xd8, 0x8b,
-                            0x42, 0xfc, 0x89, 0x45, 0xdc, 0xeb, 0x08, 0x0f, 0x57, 0xc0, 0x66, 0x0f,
-                            0x13, 0x45, 0xd8, 0x8b, 0xc2, 0xc7, 0x45, 0xfc, 0x00, 0x00, 0x00, 0x00,
-                            0x99, 0x0f, 0x57, 0xc0, 0x89, 0x45, 0xc0, 0x8b, 0xc1, 0x89, 0x55, 0xc4,
-                            0x99, 0x66, 0x0f, 0x13, 0x45, 0xc8, 0x89, 0x45, 0xd0, 0x89, 0x55, 0xd4,
-                            0xc7, 0x45, 0xf8, 0x00, 0x00, 0x00, 0x00, 0x66, 0x8c, 0x65, 0xf8, 0xb8,
-                            0x2b, 0x00, 0x00, 0x00, 0x66, 0x8e, 0xe0, 0x89, 0x65, 0xfc, 0x83, 0xe4,
-                            0xf0, 0x6a, 0x33, 0xe8, 0x00, 0x00, 0x00, 0x00, 0x83, 0x04, 0x24, 0x05,
-                            0xcb, 0x48, 0x8b, 0x4d, 0xf0, 0x48, 0x8b, 0x55, 0xe8, 0xff, 0x75, 0xe0,
-                            0x49, 0x58, 0xff, 0x75, 0xd8, 0x49, 0x59, 0x48, 0x8b, 0x45, 0xd0, 0xa8,
-                            0x01, 0x75, 0x03, 0x83, 0xec, 0x08, 0x57, 0x48, 0x8b, 0x7d, 0xc0, 0x48,
-                            0x85, 0xc0, 0x74, 0x16, 0x48, 0x8d, 0x7c, 0xc7, 0xf8, 0x48, 0x85, 0xc0,
-                            0x74, 0x0c, 0xff, 0x37, 0x48, 0x83, 0xef, 0x08, 0x48, 0x83, 0xe8, 0x01,
-                            0xeb, 0xef, 0x48, 0x83, 0xec, 0x20, 0xff, 0x55, 0x08, 0x48, 0x8b, 0x4d,
-                            0xd0, 0x48, 0x8d, 0x64, 0xcc, 0x20, 0x5f, 0x48, 0x89, 0x45, 0xc8, 0xe8,
-                            0x00, 0x00, 0x00, 0x00, 0xc7, 0x44, 0x24, 0x04, 0x23, 0x00, 0x00, 0x00,
-                            0x83, 0x04, 0x24, 0x0d, 0xcb, 0x66, 0x8c, 0xd8, 0x66, 0x8e, 0xd0, 0x8b,
-                            0x65, 0xfc, 0x66, 0x8b, 0x45, 0xf8, 0x66, 0x8e, 0xe0, 0x8b, 0x45, 0xc8,
-                            0x8b, 0x55, 0xcc, 0x5f, 0x5e, 0x5b, 0x8b, 0xe5, 0x5d, 0xc3,
-                        ];
+                #[cfg(target_arch = "x86_64")]
+                unsafe {
+                    #[cfg(debug_assertions)]
+                    println!("host is 64bit func is 64");
+                    println!("shell_code_addr: 0x{:X}", shell_code_addr);
 
-                        let bridge_code_mem = ProcessWriter::new(
-                            self.target_process_handle.as_raw(),
-                            &X64_CALL,
-                            PAGE_EXECUTE_READWRITE,
-                        )?;
-                        let handle = unsafe {
-                            self.target_process_handle.create_thread(
-                                false,
-                                None,
-                                bridge_code_mem.address().as_ptr() as u64,
-                                param_address as u64,
-                            )
-                        }?;
-                        (handle, Some(bridge_code_mem))
-                    }
-                    _ => {
-                        return Err(YapiError::Custom(
-                            "32-bit host cannot call 64-bit function".to_string(),
-                        ));
-                    }
+                    CreateRemoteThread(
+                        self.target_process_handle.as_raw(),
+                        None,
+                        0,
+                        Some(std::mem::transmute(shell_code_addr)),
+                        Some(param_address),
+                        0,
+                        None,
+                    )?
                 }
             }
-            #[cfg(target_arch = "x86_64")]
-            Architecture::X64 => {
-                match (self.yapi_arch.target_proc_arch, self.yapi_arch.func_arch) {
-                    (Architecture::X86, Architecture::X86) => {
-                        #[cfg(debug_assertions)]
-                        println!("host is 64bit func is wow32");
-                        let handle = unsafe {
-                            CreateRemoteThread(
-                                self.target_process_handle.as_raw(),
-                                None,
-                                0,
-                                Some(std::mem::transmute(shell_code_addr)),
-                                Some(param_address),
-                                0,
-                                None,
-                            )
-                        }?;
-                        (handle, None)
-                    }
-                    (Architecture::X86, Architecture::X64) => {
-                        #[cfg(debug_assertions)]
-                        println!("host is 64bit target is wow64, func is 64");
-
-                        pub const K_TMPL_X64_TO_X86: &[u8] = &[
-                            0x48, 0x89, 0x4c, 0x24, 0x08, 0x48, 0x83, 0xec, 0x28, 0x48, 0x8b, 0x44,
-                            0x24, 0x30, 0x8b, 0x48, 0x08, 0x48, 0x8b, 0x44, 0x24, 0x30, 0x6a, 0x33,
-                            0xe8, 0x00, 0x00, 0x00, 0x00, 0x83, 0x04, 0x24, 0x05, 0xcb, 0xff, 0xd0,
-                            0xe8, 0x00, 0x00, 0x00, 0x00, 0xc7, 0x44, 0x24, 0x04, 0x23, 0x00, 0x00,
-                            0x00, 0x83, 0x04, 0x24, 0x0d, 0xcb, 0x48, 0x83, 0xc4, 0x28, 0xc3,
-                        ];
-
-                        let bridge_code_mem = ProcessWriter::new(
-                            self.target_process_handle.as_raw(),
-                            &K_TMPL_X64_TO_X86,
-                            PAGE_EXECUTE_READWRITE,
-                        )?;
-                        let handle = unsafe {
-                            CreateRemoteThread(
-                                self.target_process_handle.as_raw(),
-                                None,
-                                0,
-                                Some(std::mem::transmute(bridge_code_mem.address().as_ptr())),
-                                Some(param_address),
-                                0,
-                                None,
-                            )
-                        }?;
-                        (handle, Some(bridge_code_mem))
-                    }
-
-                    (Architecture::X64, Architecture::X64) => {
-                        #[cfg(debug_assertions)]
-                        println!("host is 64bit func is 64");
-                        println!("shell_code_addr: 0x{:X}", shell_code_addr);
-
-                        let handle = unsafe {
-                            CreateRemoteThread(
-                                self.target_process_handle.as_raw(),
-                                None,
-                                0,
-                                Some(std::mem::transmute(shell_code_addr)),
-                                Some(param_address),
-                                0,
-                                None,
-                            )
-                        }?;
-                        (handle, None)
-                    }
-                    (Architecture::X64, Architecture::X86) => {
-                        return Err(YapiError::Custom(
-                            "64-bit host cannot call 32-bit function in 64-bit process".to_string(),
-                        ));
-                    }
-                }
+            (Architecture::X86, Architecture::X64) => {
+                return Err(YapiError::Custom(
+                    "cannot call a 32-bit function in a 64-bit process".to_string(),
+                ));
             }
+            (Architecture::X86, Architecture::X86) => {
+                #[cfg(target_arch = "x86_64")]
+                unsafe {
+                    #[cfg(debug_assertions)]
+                    println!("host is 64bit func is wow32");
 
-            #[cfg(target_arch = "x86")]
-            Architecture::X64 => {
-                todo!()
+                    CreateRemoteThread(
+                        self.target_process_handle.as_raw(),
+                        None,
+                        0,
+                        Some(std::mem::transmute(shell_code_addr)),
+                        Some(param_address),
+                        0,
+                        None,
+                    )?
+                }
+
+                #[cfg(target_arch = "x86")]
+                unsafe {
+                    #[cfg(debug_assertions)]
+                    println!("host is 32bit func is 32");
+
+                    self.target_process_handle.create_thread(
+                        false,
+                        None,
+                        self.shell_code_memory.as_ref().unwrap().address().as_ptr() as u64,
+                        param_address as u64,
+                    )?
+                }
             }
         };
 
@@ -351,12 +256,14 @@ where
             .map(|d| d.as_millis() as u32)
             .unwrap_or(INFINITE);
 
+        let _thread_guard = scopeguard::guard(thread_handle, |h| {
+            let _ = unsafe { CloseHandle(h) };
+        });
+
         if unsafe { WaitForSingleObject(thread_handle, timeout_ms) } != WAIT_OBJECT_0 {
-            if let Some(bridge) = bridge_code_mem.as_mut() {
-                bridge.dont_free();
+            if let Some(sc) = self.shell_code_memory.as_mut() {
+                sc.dont_free();
             }
-            self.shell_code_memory.as_mut().map(|sc| sc.dont_free());
-            unsafe { CloseHandle(thread_handle) }?;
             return Err(YapiError::Thread(ThreadError::TimeoutError {
                 ms: timeout_ms,
             }));
@@ -386,23 +293,22 @@ where
             result
         };
 
-        unsafe { CloseHandle(thread_handle) }?;
         Ok(result)
     }
 
-    fn init_shell_code(&mut self, arg_count: u8) -> Result<()> {
+    fn init_shell_code(&mut self, arg_count: usize) -> Result<()> {
         if arg_count > 6 {
             return Err(YapiError::Custom(
                 "Maximum 6 parameters supported".to_string(),
             ));
         }
 
-        if self.shell_code_memory.is_some() {
+        if self.shell_code_arg_count == Some(arg_count) && self.shell_code_memory.is_some() {
             return Ok(());
         }
 
         let code: Vec<u8> = ShellCodeBuilder::new(self.yapi_arch)
-            .make_shell_code(arg_count)
+            .make_shell_code(arg_count as u8)?
             .build();
 
         #[cfg(debug_assertions)]
@@ -419,6 +325,7 @@ where
             &code,
             PAGE_EXECUTE_READWRITE,
         )?);
+        self.shell_code_arg_count = Some(arg_count);
 
         #[cfg(debug_assertions)]
         println!(
