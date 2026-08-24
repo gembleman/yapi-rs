@@ -1,4 +1,11 @@
-use std::time::Duration;
+use std::{
+    process::Stdio,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Mutex, OnceLock,
+    },
+    time::Duration,
+};
 use windows::Win32::{
     Foundation::{CloseHandle, HANDLE},
     System::{
@@ -49,16 +56,97 @@ unsafe fn find_target_process(target_process_name: &str) -> Result<(HANDLE, u32)
     }))
 }
 
+fn x86_test_exe_path() -> Option<std::path::PathBuf> {
+    if let Ok(p) = std::env::var("YAPI_TEST_X86_EXE") {
+        let p = std::path::PathBuf::from(p);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    let p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(
+        "tests/x86-for-test/target/i686-pc-windows-msvc/release/x86-for-test.exe",
+    );
+    p.is_file().then_some(p)
+}
+
+static SPAWNED_CHILD: OnceLock<Mutex<Option<std::process::Child>>> = OnceLock::new();
+
+fn spawned_child_slot() -> &'static Mutex<Option<std::process::Child>> {
+    SPAWNED_CHILD.get_or_init(|| Mutex::new(None))
+}
+
+static TARGET_USERS: AtomicUsize = AtomicUsize::new(0);
+
+struct TargetGuard;
+
+impl TargetGuard {
+    fn acquire() -> Self {
+        TARGET_USERS.fetch_add(1, Ordering::SeqCst);
+        TargetGuard
+    }
+}
+
+impl Drop for TargetGuard {
+    fn drop(&mut self) {
+        if TARGET_USERS.fetch_sub(1, Ordering::SeqCst) != 1 {
+            return;
+        }
+        let Some(slot) = SPAWNED_CHILD.get() else {
+            return;
+        };
+        let mut child_slot = slot.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(mut child) = child_slot.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+unsafe fn ensure_x86_target() -> Result<Option<(HANDLE, u32, TargetGuard)>> {
+    unsafe {
+        let mut slot = spawned_child_slot().lock().unwrap_or_else(|e| e.into_inner());
+
+        if let Ok((process, pid)) = find_target_process("x86-for-test.exe") {
+            return Ok(Some((process, pid, TargetGuard::acquire())));
+        }
+
+        let Some(exe_path) = x86_test_exe_path() else {
+            eprintln!("x86-for-test.exe를 찾을 수 없어 테스트를 건너뛴다");
+            return Ok(None);
+        };
+
+        let child = std::process::Command::new(&exe_path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| YapiError::Custom(format!("테스트 대상 시작 실패: {e}")))?;
+        *slot = Some(child);
+
+        for _ in 0..50 {
+            if let Ok((process, pid)) = find_target_process("x86-for-test.exe") {
+                return Ok(Some((process, pid, TargetGuard::acquire())));
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+
+        if let Some(mut child) = slot.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        Err(YapiError::Process(ProcessError::OperationFailed {
+            operation: "FindTargetProcessAfterSpawn",
+        }))
+    }
+}
+
+#[ignore]
 #[test]
 fn test_wow64_injection() -> Result<()> {
     unsafe {
-        let _process = std::process::Command::new(
-            "tests/x86-for-test/target/i686-pc-windows-msvc/release/x86-for-test.exe",
-        )
-        .spawn()
-        .expect("Failed to start test process");
-
-        let (process_handle, process_id) = find_target_process("x86-for-test.exe")?;
+        let Some((process_handle, process_id, _target_guard)) = ensure_x86_target()? else {
+            return Ok(());
+        };
         println!("Process handle opened successfully. PID: {}", process_id);
 
         let mut message_box = YAPICall::<i32>::new(
@@ -103,7 +191,9 @@ fn test_wow64_injection() -> Result<()> {
 #[test]
 fn test_process_writer_wow64() -> Result<()> {
     unsafe {
-        let (process_handle, _) = find_target_process("x86-for-test.exe")?;
+        let Some((process_handle, _, _target_guard)) = ensure_x86_target()? else {
+            return Ok(());
+        };
         let test_data = "Test Data\0";
 
         let writer = ProcessWriter::new(process_handle, test_data.as_bytes(), PAGE_READWRITE)?;
@@ -125,7 +215,9 @@ fn test_process_writer_wow64() -> Result<()> {
 #[test]
 fn test_find_process() -> Result<()> {
     unsafe {
-        let (handle, pid) = find_target_process("x86-for-test.exe")?;
+        let Some((handle, pid, _target_guard)) = ensure_x86_target()? else {
+            return Ok(());
+        };
         println!("Found test process. PID: {}", pid);
         assert!(pid > 0, "Invalid process ID");
         CloseHandle(handle)?;

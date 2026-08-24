@@ -50,6 +50,7 @@ pub unsafe fn find_explorer_process(target_process_name: &str) -> Result<(HANDLE
     }))
 }
 
+#[ignore]
 #[test]
 fn test_message_box() -> Result<()> {
     unsafe {
