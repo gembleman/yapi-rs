@@ -39,7 +39,7 @@ impl ProcessWriter {
             println!("Bytes written: {}, Expected: {}", written, size);
 
             if written != size as u64 {
-                VirtualFreeEx(process, address.as_ptr(), 0, MEM_RELEASE)?;
+                let _ = VirtualFreeEx(process, address.as_ptr(), 0, MEM_RELEASE);
                 return Err(YapiError::Memory(MemoryError::WriteFailed {
                     address: address.as_ptr() as u64,
                     size,

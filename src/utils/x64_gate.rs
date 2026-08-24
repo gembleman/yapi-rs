@@ -1,7 +1,7 @@
 #![cfg(target_arch = "x86")]
 
 use crate::{MemoryError, Result, YapiError};
-use std::sync::LazyLock;
+use std::sync::{LazyLock, Mutex};
 use windows::Win32::{
     Foundation::{HANDLE, NTSTATUS},
     System::Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_EXECUTE_READWRITE, VirtualAlloc},
@@ -50,8 +50,17 @@ unsafe fn build_gate() -> Result<X64GateFn> {
     }
 }
 
-static GATE: LazyLock<std::result::Result<X64GateFn, String>> =
-    LazyLock::new(|| unsafe { build_gate() }.map_err(|e| e.to_string()));
+static GATE: Mutex<Option<X64GateFn>> = Mutex::new(None);
+
+fn cached_gate() -> Result<X64GateFn> {
+    let mut cached = GATE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(g) = *cached {
+        return Ok(g);
+    }
+    let built = unsafe { build_gate() }?;
+    *cached = Some(built);
+    Ok(built)
+}
 
 fn resolve_local_ntdll_64_export(name: &[u8]) -> Option<u64> {
     let pid = unsafe {
@@ -83,12 +92,13 @@ static RTL_CREATE_USER_THREAD_64: LazyLock<Option<u64>> =
     LazyLock::new(|| resolve_local_ntdll_64_export(b"RtlCreateUserThread"));
 
 pub unsafe fn x64_call(func: u64, args: &[u64]) -> Result<u64> {
-    assert!(
-        args.len() <= 10,
-        "heaven's gate supports up to 10 arguments"
-    );
+    if args.len() > 10 {
+        return Err(YapiError::Custom(
+            "heaven's gate supports up to 10 arguments".to_string(),
+        ));
+    }
 
-    let gate = (*GATE).clone().map_err(YapiError::Custom)?;
+    let gate = cached_gate()?;
 
     unsafe {
         match args.len() {

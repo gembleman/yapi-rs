@@ -142,11 +142,13 @@ impl ProcessHandle {
             )
         };
 
-        if status.is_ok() {
+        if status.is_ok() && !thread_handle.0.is_null() {
             Ok(thread_handle)
         } else {
             Err(YapiError::Thread(ThreadError::CreationFailed {
-                reason: format!("RtlCreateUserThread failed with status: {:?}", status),
+                reason: format!(
+                    "RtlCreateUserThread failed with status: {status:?} (or returned a null handle)"
+                ),
             }))
         }
     }

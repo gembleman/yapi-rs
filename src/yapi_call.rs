@@ -176,8 +176,8 @@ where
 
     pub fn call_function(&mut self, params: &[u64]) -> Result<R> {
         if self.function_address == 0 {
-            return Err(YapiError::Memory(MemoryError::OperationFailed {
-                operation: "GetProcAddress".into(),
+            return Err(YapiError::Process(ProcessError::OperationFailed {
+                operation: "call_function: function address is zero",
             }));
         }
 
