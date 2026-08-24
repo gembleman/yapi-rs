@@ -9,15 +9,14 @@ use std::ffi::c_void;
 use std::marker::PhantomData;
 use std::mem::zeroed;
 use std::time::Duration;
-use windows::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
-use windows::Win32::{
-    Foundation::{CloseHandle, FALSE, GetLastError, HANDLE},
-    System::{
-        Diagnostics::{Debug::ReadProcessMemory, ToolHelp::*},
-        Memory::*,
-        SystemInformation::*,
-        Threading::*,
-    },
+use windows_sys::Win32::Foundation::{
+    CloseHandle, GetLastError, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
+};
+use windows_sys::Win32::System::{
+    Diagnostics::{Debug::ReadProcessMemory, ToolHelp::*},
+    Memory::*,
+    SystemInformation::*,
+    Threading::*,
 };
 
 fn result_from_thread_exit_code<R>(exit_code: u32) -> Result<R>
@@ -63,9 +62,11 @@ where
         };
 
         let target_proc_arch = unsafe {
-            let mut is_wow64 = FALSE;
-            IsWow64Process(target_process, &mut is_wow64).map_err(YapiError::Windows)?;
-            if host_arch == X64 && is_wow64.as_bool() {
+            let mut is_wow64 = 0;
+            if IsWow64Process(target_process, &mut is_wow64) == 0 {
+                return Err(YapiError::Windows(GetLastError()));
+            }
+            if host_arch == X64 && is_wow64 != 0 {
                 X86
             } else {
                 host_arch
@@ -194,15 +195,14 @@ where
                     let mut buffer = vec![0u8; param_buffer.size];
                     let mut bytes_read = 0;
 
-                    ReadProcessMemory(
+                    let ok = ReadProcessMemory(
                         self.target_process_handle.as_raw(),
                         param_buffer.address().as_ptr(),
                         buffer.as_mut_ptr() as *mut c_void,
                         buffer.len(),
-                        Some(&mut bytes_read),
-                    )
-                    .map(|_| buffer)
-                    .unwrap_or_default()
+                        &mut bytes_read,
+                    );
+                    if ok != 0 { buffer } else { Vec::new() }
                 };
 
                 if buffer_bytes.is_empty() {
@@ -252,18 +252,22 @@ where
 
                 #[cfg(target_arch = "x86_64")]
                 {
-                    CreateRemoteThread(
+                    let thread_handle = CreateRemoteThread(
                         self.target_process_handle.as_raw(),
-                        None,
+                        std::ptr::null(),
                         0,
                         Some(std::mem::transmute::<
                             u64,
                             unsafe extern "system" fn(*mut c_void) -> u32,
                         >(start_address)),
-                        Some(param_address),
+                        param_address,
                         0,
-                        None,
-                    )?
+                        std::ptr::null_mut(),
+                    );
+                    if thread_handle.is_null() {
+                        return Err(YapiError::Windows(GetLastError()));
+                    }
+                    thread_handle
                 }
             },
             (Architecture::X64, Architecture::X86) => {
@@ -287,18 +291,22 @@ where
 
                 #[cfg(target_arch = "x86_64")]
                 {
-                    CreateRemoteThread(
+                    let thread_handle = CreateRemoteThread(
                         self.target_process_handle.as_raw(),
-                        None,
+                        std::ptr::null(),
                         0,
                         Some(std::mem::transmute::<
                             u64,
                             unsafe extern "system" fn(*mut c_void) -> u32,
                         >(start_address)),
-                        Some(param_address),
+                        param_address,
                         0,
-                        None,
-                    )?
+                        std::ptr::null_mut(),
+                    );
+                    if thread_handle.is_null() {
+                        return Err(YapiError::Windows(GetLastError()));
+                    }
+                    thread_handle
                 }
 
                 #[cfg(target_arch = "x86")]
@@ -335,7 +343,7 @@ where
             }
             let last_error = unsafe { GetLastError() };
             return Err(YapiError::Thread(ThreadError::WaitFailed {
-                reason: format!("GetLastError=0x{:08X}", last_error.0),
+                reason: format!("GetLastError=0x{:08X}", last_error),
             }));
         }
 
@@ -344,7 +352,9 @@ where
             println!("32bit or dw64_ret is false");
 
             let mut exit_code = 0u32;
-            unsafe { GetExitCodeThread(thread_handle, &mut exit_code) }?;
+            if unsafe { GetExitCodeThread(thread_handle, &mut exit_code) } == 0 {
+                return Err(YapiError::Windows(unsafe { GetLastError() }));
+            }
             result_from_thread_exit_code(exit_code)?
         } else {
             if std::mem::size_of::<R>() > 8 {
@@ -359,14 +369,17 @@ where
 
             let mut result: R = R::default();
             unsafe {
-                ReadProcessMemory(
+                let ok = ReadProcessMemory(
                     self.target_process_handle.as_raw(),
                     param_address,
                     &mut result as *mut R as *mut c_void,
                     std::mem::size_of::<R>(),
-                    None,
-                )
-            }?;
+                    std::ptr::null_mut(),
+                );
+                if ok == 0 {
+                    return Err(YapiError::Windows(GetLastError()));
+                }
+            }
             result
         };
 
@@ -456,7 +469,7 @@ where
 
             if VirtualQueryEx(
                 self.target_process_handle.as_raw(),
-                Some(address as *const c_void),
+                address as *const c_void,
                 &mut mbi,
                 size,
             ) == 0
@@ -474,15 +487,18 @@ where
         size: usize,
         protect: PAGE_PROTECTION_FLAGS,
     ) -> Result<PAGE_PROTECTION_FLAGS> {
-        let mut old_protect = PAGE_PROTECTION_FLAGS(0);
+        let mut old_protect = 0;
         unsafe {
-            VirtualProtectEx(
+            let ok = VirtualProtectEx(
                 self.target_process_handle.as_raw(),
                 address as *const c_void,
                 size,
                 protect,
                 &mut old_protect,
-            )?;
+            );
+            if ok == 0 {
+                return Err(YapiError::Windows(GetLastError()));
+            }
         }
         Ok(old_protect)
     }
@@ -492,7 +508,10 @@ where
             let snapshot = CreateToolhelp32Snapshot(
                 TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32,
                 GetProcessId(self.target_process_handle.as_raw()),
-            )?;
+            );
+            if snapshot.is_null() || snapshot == INVALID_HANDLE_VALUE {
+                return Err(YapiError::Windows(GetLastError()));
+            }
 
             let _guard = scopeguard::guard(snapshot, |h| {
                 let _ = CloseHandle(h);
@@ -501,7 +520,9 @@ where
             let mut me32: MODULEENTRY32W = zeroed();
             me32.dwSize = std::mem::size_of::<MODULEENTRY32W>() as u32;
 
-            Module32FirstW(snapshot, &mut me32)?;
+            if Module32FirstW(snapshot, &mut me32) == 0 {
+                return Err(YapiError::Windows(GetLastError()));
+            }
             loop {
                 let module_name = String::from_utf16_lossy(
                     &me32.szModule[..me32
@@ -517,7 +538,7 @@ where
                     name: module_name,
                 });
 
-                if !Module32NextW(snapshot, &mut me32).is_ok() {
+                if Module32NextW(snapshot, &mut me32) == 0 {
                     break;
                 }
             }

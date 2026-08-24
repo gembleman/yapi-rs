@@ -1,10 +1,9 @@
 ﻿use thiserror::Error;
-use windows::core;
 
 #[derive(Debug, Error)]
 pub enum YapiError {
     #[error("Windows error: {0}")]
-    Windows(#[from] core::Error),
+    Windows(u32),
 
     #[error(transparent)]
     Memory(MemoryError),
