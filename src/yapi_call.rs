@@ -24,14 +24,16 @@ fn result_from_thread_exit_code<R>(exit_code: u32) -> Result<R>
 where
     R: Copy + 'static + Default + std::fmt::Debug,
 {
-    if std::mem::size_of::<R>() != std::mem::size_of::<u32>() {
-        return Err(YapiError::Custom(format!(
-            "thread exit code is 4 bytes, but the requested result type is {} bytes",
-            std::mem::size_of::<R>()
-        )));
+    match std::mem::size_of::<R>() {
+        4 => Ok(unsafe { std::mem::transmute_copy(&exit_code) }),
+        8 => {
+            let widened = exit_code as u64;
+            Ok(unsafe { std::mem::transmute_copy(&widened) })
+        }
+        size => Err(YapiError::Custom(format!(
+            "thread exit code is 4 bytes (or zero-extended to 8), but the requested result type is {size} bytes"
+        ))),
     }
-
-    Ok(unsafe { std::mem::transmute_copy(&exit_code) })
 }
 
 #[derive(Debug, Clone)]
@@ -109,7 +111,7 @@ where
             shell_code_arg_count: None,
             function_address,
             dw64_ret: false,
-            timeout: Some(Duration::from_secs(5)),
+            timeout: None,
             yapi_arch,
             _phantom: PhantomData,
         })
@@ -500,8 +502,8 @@ mod tests {
     use super::result_from_thread_exit_code;
 
     #[test]
-    fn rejects_result_larger_than_thread_exit_code() {
-        let result = result_from_thread_exit_code::<u64>(0x1234_5678);
+    fn rejects_unsupported_result_size() {
+        let result = result_from_thread_exit_code::<u16>(0x1234_5678);
 
         assert!(result.is_err());
     }
@@ -511,5 +513,12 @@ mod tests {
         let result = result_from_thread_exit_code::<u32>(0x1234_5678);
 
         assert_eq!(result.unwrap(), 0x1234_5678);
+    }
+
+    #[test]
+    fn zero_extends_eight_byte_result_like_cpp_original() {
+        let result = result_from_thread_exit_code::<u64>(0x1234_5678);
+
+        assert_eq!(result.unwrap(), 0x0000_0000_1234_5678);
     }
 }

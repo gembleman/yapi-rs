@@ -129,9 +129,9 @@ impl ShellCodeBuilder {
                 self.make_x64_shell_code(cnt);
             }
             X86 => {
-                if cnt > 36 {
+                if cnt > 16 {
                     return Err(YapiError::Custom(
-                        "Maximum 36 parameters supported for 32-bit functions".to_string(),
+                        "Maximum 16 parameters supported for 32-bit functions".to_string(),
                     ));
                 }
                 self.make_x86_shell_code(cnt);
@@ -179,7 +179,17 @@ mod tests {
 
     #[test]
     fn rejects_too_many_args_for_x86() {
+        assert!(builder(Architecture::X86).make_shell_code(17).is_err());
         assert!(builder(Architecture::X86).make_shell_code(37).is_err());
+    }
+
+    #[test]
+    fn accepts_sixteen_args_for_x86() {
+        let code = builder(Architecture::X86)
+            .make_shell_code(16)
+            .unwrap()
+            .build();
+        assert_eq!(code.len(), 36 + 16 * 7);
     }
 
     #[test]
