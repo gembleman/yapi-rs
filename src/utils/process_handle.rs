@@ -208,7 +208,8 @@ impl ProcessHandle {
             }
             let head: LdrDataTableEntry64 = self.reader.read(flink)?;
 
-            let maximum_length = unsafe { head.base_dll_name.header.fields.maximum_length } as usize;
+            let maximum_length =
+                unsafe { head.base_dll_name.header.fields.maximum_length } as usize;
             let name_buffer = head.base_dll_name.buffer;
 
             if maximum_length > 0
@@ -254,14 +255,14 @@ impl ProcessHandle {
 
             let result = loop {
                 let current_name = PWSTR::from_raw(me32.szModule.as_mut_ptr());
-                if let Ok(current_str) = current_name.to_string() {
-                    if current_str.to_uppercase() == module_name.to_uppercase() {
-                        break Ok(ModuleInfo {
-                            base_address: me32.modBaseAddr as u64,
-                            size: me32.modBaseSize,
-                            name: current_str,
-                        });
-                    }
+                if let Ok(current_str) = current_name.to_string()
+                    && current_str.to_uppercase() == module_name.to_uppercase()
+                {
+                    break Ok(ModuleInfo {
+                        base_address: me32.modBaseAddr as u64,
+                        size: me32.modBaseSize,
+                        name: current_str,
+                    });
                 }
 
                 if !Module32NextW(snapshot, &mut me32).is_ok() {
@@ -330,16 +331,18 @@ impl ProcessHandle {
                 && candidate[target.len()] == 0
                 && &candidate[..target.len()] == target.as_bytes()
             {
-                let ord: u16 = match self.reader.read(
-                    module_base + ied.AddressOfNameOrdinals as u64 + i as u64 * 2,
-                ) {
+                let ord: u16 = match self
+                    .reader
+                    .read(module_base + ied.AddressOfNameOrdinals as u64 + i as u64 * 2)
+                {
                     Ok(v) => v,
                     Err(_) => continue,
                 };
 
-                let rva: u32 = match self.reader.read(
-                    module_base + ied.AddressOfFunctions as u64 + ord as u64 * 4,
-                ) {
+                let rva: u32 = match self
+                    .reader
+                    .read(module_base + ied.AddressOfFunctions as u64 + ord as u64 * 4)
+                {
                     Ok(v) => v,
                     Err(_) => continue,
                 };

@@ -5,8 +5,7 @@ use std::ptr::NonNull;
 use windows::Win32::{
     Foundation::HANDLE,
     System::Memory::{
-        MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_PROTECTION_FLAGS, VirtualAllocEx,
-        VirtualFreeEx,
+        MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_PROTECTION_FLAGS, VirtualAllocEx, VirtualFreeEx,
     },
 };
 
@@ -76,12 +75,7 @@ impl Drop for ProcessWriter {
     fn drop(&mut self) {
         if self.should_free {
             unsafe {
-                let _ = VirtualFreeEx(
-                    self.process.as_raw(),
-                    self.address.as_ptr(),
-                    0,
-                    MEM_RELEASE,
-                );
+                let _ = VirtualFreeEx(self.process.as_raw(), self.address.as_ptr(), 0, MEM_RELEASE);
             }
         }
     }

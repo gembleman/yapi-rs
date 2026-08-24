@@ -200,20 +200,23 @@ where
                         buffer.as_mut_ptr() as *mut c_void,
                         buffer.len(),
                         Some(&mut bytes_read),
-                    )?;
-
-                    buffer
+                    )
+                    .map(|_| buffer)
+                    .unwrap_or_default()
                 };
 
-                println!(
-                    "Raw Buffer (bytes): {}",
-                    buffer_bytes
-                        .iter()
-                        .map(|b| format!("0x{:02x}", b))
-                        .collect::<Vec<_>>()
-                        .join(" ")
-                );
-                println!("Bytes read from param buffer: {}", buffer_bytes.len());
+                if buffer_bytes.is_empty() {
+                    println!("Param buffer dump unavailable (read failed)");
+                } else {
+                    println!(
+                        "Raw Buffer (bytes): {}",
+                        buffer_bytes
+                            .iter()
+                            .map(|b| format!("0x{:02x}", b))
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    );
+                }
 
                 if let Some(shell_code_mem) = &self.shell_code_memory {
                     println!(
@@ -224,15 +227,12 @@ where
                 }
             }
 
-            let result = self.execute_remote_thread(param_buffer.address().as_ptr());
-            if result.is_err() {
-                param_buffer.dont_free();
-            }
-            result
+            self.execute_remote_thread(&mut param_buffer)
         }
     }
 
-    unsafe fn execute_remote_thread(&mut self, param_address: *mut c_void) -> Result<R> {
+    unsafe fn execute_remote_thread(&mut self, param_buffer: &mut ProcessWriter) -> Result<R> {
+        let param_address = param_buffer.address().as_ptr();
         let thread_handle = match (self.yapi_arch.func_arch, self.yapi_arch.target_proc_arch) {
             (Architecture::X64, Architecture::X64) => unsafe {
                 let start_address =
@@ -256,7 +256,10 @@ where
                         self.target_process_handle.as_raw(),
                         None,
                         0,
-                        Some(std::mem::transmute(start_address)),
+                        Some(std::mem::transmute::<
+                            u64,
+                            unsafe extern "system" fn(*mut c_void) -> u32,
+                        >(start_address)),
                         Some(param_address),
                         0,
                         None,
@@ -288,7 +291,10 @@ where
                         self.target_process_handle.as_raw(),
                         None,
                         0,
-                        Some(std::mem::transmute(start_address)),
+                        Some(std::mem::transmute::<
+                            u64,
+                            unsafe extern "system" fn(*mut c_void) -> u32,
+                        >(start_address)),
                         Some(param_address),
                         0,
                         None,
@@ -297,8 +303,12 @@ where
 
                 #[cfg(target_arch = "x86")]
                 {
-                    self.target_process_handle
-                        .create_thread(false, None, start_address, param_address as u64)?
+                    self.target_process_handle.create_thread(
+                        false,
+                        None,
+                        start_address,
+                        param_address as u64,
+                    )?
                 }
             },
         };
@@ -314,6 +324,7 @@ where
 
         let wait = unsafe { WaitForSingleObject(thread_handle, timeout_ms) };
         if wait != WAIT_OBJECT_0 {
+            param_buffer.dont_free();
             if let Some(sc) = self.shell_code_memory.as_mut() {
                 sc.dont_free();
             }
@@ -336,6 +347,13 @@ where
             unsafe { GetExitCodeThread(thread_handle, &mut exit_code) }?;
             result_from_thread_exit_code(exit_code)?
         } else {
+            if std::mem::size_of::<R>() > 8 {
+                return Err(YapiError::Custom(format!(
+                    "64-bit result buffer holds 8 bytes, but the requested result type is {} bytes",
+                    std::mem::size_of::<R>()
+                )));
+            }
+
             #[cfg(debug_assertions)]
             println!("64bit and dw64_ret is true");
 
@@ -399,7 +417,13 @@ where
         let mut buffer = Vec::new();
         match self.yapi_arch.func_arch {
             X86 => {
-                buffer.extend_from_slice(&(self.function_address as u32).to_le_bytes());
+                let func_addr = u32::try_from(self.function_address).map_err(|_| {
+                    YapiError::Custom(format!(
+                        "function address 0x{:X} exceeds 4GB but the function is 32-bit",
+                        self.function_address
+                    ))
+                })?;
+                buffer.extend_from_slice(&func_addr.to_le_bytes());
                 for &param in params {
                     buffer.extend_from_slice(&(param as u32).to_le_bytes());
                 }
@@ -490,7 +514,7 @@ where
                 modules.push(ModuleInfo {
                     base_address: me32.modBaseAddr as u64,
                     size: me32.modBaseSize,
-                    name: module_name.into(),
+                    name: module_name,
                 });
 
                 if !Module32NextW(snapshot, &mut me32).is_ok() {

@@ -2,8 +2,10 @@ use crate::{MemoryError, YapiError, types::*};
 use std::{
     ffi::c_void,
     mem::zeroed,
-    sync::LazyLock,
+    sync::{LazyLock, Mutex},
 };
+#[cfg(target_arch = "x86_64")]
+use windows::Win32::System::Diagnostics::Debug::WriteProcessMemory;
 use windows::Win32::{
     Foundation::{HANDLE, NTSTATUS},
     System::{
@@ -11,49 +13,42 @@ use windows::Win32::{
         LibraryLoader::{GetModuleHandleW, GetProcAddress},
     },
 };
-#[cfg(target_arch = "x86_64")]
-use windows::Win32::System::Diagnostics::Debug::WriteProcessMemory;
 use windows::core::{PCSTR, w};
 
 use super::nt_success;
 
-static SELF_REAL_HANDLE: LazyLock<usize> = LazyLock::new(|| {
-    unsafe {
-        let pseudo = windows::Win32::System::Threading::GetCurrentProcess();
-        let pid = windows::Win32::System::Threading::GetProcessId(pseudo);
-        windows::Win32::System::Threading::OpenProcess(
-            windows::Win32::System::Threading::PROCESS_ALL_ACCESS,
-            false,
-            pid,
-        )
-        .map(|h| h.0 as usize)
-        .unwrap_or(0)
-    }
-});
+static SELF_REAL_HANDLE: Mutex<Option<usize>> = Mutex::new(None);
 
-pub(crate) unsafe fn ensure_real_handle(process: HANDLE) -> HANDLE {
-    unsafe {
-        if let Some(real) = self_real_handle_or_none(process) {
-            real
-        } else {
-            process
-        }
+pub(crate) fn ensure_real_handle(process: HANDLE) -> HANDLE {
+    if let Some(real) = self_real_handle_or_none(process) {
+        real
+    } else {
+        process
     }
 }
 
 fn self_real_handle_or_none(process: HANDLE) -> Option<HANDLE> {
     let is_pseudo = process.0.is_null()
         || unsafe { process == windows::Win32::System::Threading::GetCurrentProcess() };
-    if is_pseudo {
-        self_real_handle()
-    } else {
-        None
-    }
+    if is_pseudo { self_real_handle() } else { None }
 }
 
 pub(crate) fn self_real_handle() -> Option<HANDLE> {
-    let cached = *SELF_REAL_HANDLE;
-    (cached != 0).then(|| HANDLE(cached as *mut core::ffi::c_void))
+    let mut cached = SELF_REAL_HANDLE.lock().unwrap_or_else(|e| e.into_inner());
+    if cached.is_none() {
+        *cached = unsafe {
+            let pseudo = windows::Win32::System::Threading::GetCurrentProcess();
+            let pid = windows::Win32::System::Threading::GetProcessId(pseudo);
+            windows::Win32::System::Threading::OpenProcess(
+                windows::Win32::System::Threading::PROCESS_ALL_ACCESS,
+                false,
+                pid,
+            )
+            .ok()
+            .map(|h| h.0 as usize)
+        };
+    }
+    cached.map(|v| HANDLE(v as *mut core::ffi::c_void))
 }
 
 pub trait MemoryReader {
@@ -121,7 +116,7 @@ impl MemoryReader for Process32Reader {
                 size,
                 Some(&mut bytes_read),
             )
-            .map_err(|e| YapiError::Windows(e))?;
+            .map_err(YapiError::Windows)?;
 
             Self::validate_read(bytes_read, size, address)?;
             Ok(buffer)
@@ -333,8 +328,8 @@ pub unsafe fn nt_wow64_read_virtual_memory64(
                 Some(&mut bytes_read_32),
             )
             .map_err(YapiError::Windows)?;
+            *bytes_read = bytes_read_32 as u64;
         }
-        *bytes_read = bytes_read_32 as u64;
     }
 
     Ok(())
@@ -357,8 +352,7 @@ pub unsafe fn nt_wow64_write_virtual_memory64(
         };
 
         let process = ensure_real_handle(process.into());
-        let status =
-            unsafe { func(process, base_address, buffer, buffer_size, bytes_written) };
+        let status = unsafe { func(process, base_address, buffer, buffer_size, bytes_written) };
         if !nt_success(status) {
             return Err(YapiError::Memory(MemoryError::WriteFailed {
                 address: base_address,
@@ -379,8 +373,8 @@ pub unsafe fn nt_wow64_write_virtual_memory64(
                 Some(&mut bytes_written_32),
             )
             .map_err(YapiError::Windows)?;
+            *bytes_written = bytes_written_32 as u64;
         }
-        *bytes_written = bytes_written_32 as u64;
     }
 
     Ok(())
