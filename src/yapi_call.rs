@@ -38,11 +38,7 @@ where
 pub struct YAPICall<R = u64> {
     pub target_process_handle: ProcessHandle,
     pub shell_code_memory: Option<ProcessWriter>,
-
-    #[cfg(target_arch = "x86_64")]
     pub function_address: u64,
-    #[cfg(target_arch = "x86")]
-    pub function_address: u32,
     pub dw64_ret: bool,
     pub timeout: Option<Duration>,
     pub yapi_arch: YapiArch,
@@ -54,12 +50,7 @@ impl<R> YAPICall<R>
 where
     R: Copy + 'static + Default + std::fmt::Debug,
 {
-    pub fn new(
-        target_process: HANDLE,
-        module_name: &str,
-        func_name: &str,
-        is_64bit_func: bool,
-    ) -> Result<Self> {
+    fn detect_yapi_arch(target_process: HANDLE, is_64bit_func: bool) -> Result<YapiArch> {
         let host_arch = unsafe {
             let mut si: SYSTEM_INFO = zeroed();
             GetNativeSystemInfo(&mut si);
@@ -81,53 +72,104 @@ where
 
         let func_arch = if is_64bit_func { X64 } else { target_proc_arch };
 
-        let yapi_arch = YapiArch::new(host_arch, target_proc_arch, func_arch);
-        let target_process_handle = ProcessHandle::new(target_process, yapi_arch)?;
+        Ok(YapiArch::new(host_arch, target_proc_arch, func_arch))
+    }
 
+    fn construct(
+        process_handle: ProcessHandle,
+        yapi_arch: YapiArch,
+        module_base: u64,
+        module_name: String,
+        func_name: &str,
+    ) -> Result<Self> {
         #[cfg(debug_assertions)]
-        println!("Looking for module {} ({:?})", module_name, func_arch);
+        println!(
+            "Looking for function {} in module {module_name} ({:?})",
+            func_name, yapi_arch.func_arch
+        );
 
-        let module_info = if func_arch == Architecture::X64 {
-            target_process_handle.get_module_handle_64(module_name)?
-        } else {
-            target_process_handle.get_module_handle(module_name)?
-        };
-        let function_address =
-            target_process_handle.get_proc_address(module_info.base_address, func_name)?;
+        let function_address = process_handle.get_proc_address(module_base, func_name)?;
 
         #[cfg(debug_assertions)]
         println!(
             "Found function {} at 0x{:X} in {} (arch: {:?})",
-            func_name, function_address, module_info.name, func_arch
+            func_name, function_address, module_name, yapi_arch.func_arch
         );
 
         if function_address == 0 {
             return Err(YapiError::Process(ProcessError::FunctionNotFound {
                 name: func_name.to_string(),
-                module: module_info.name,
+                module: module_name,
             }));
         }
 
-        #[cfg(target_arch = "x86")]
-        let function_address = u32::try_from(function_address).map_err(|_| {
-            YapiError::Custom(format!(
-                "function address 0x{function_address:X} exceeds 4GB on a 32-bit host"
-            ))
-        })?;
-
         Ok(Self {
-            target_process_handle,
+            target_process_handle: process_handle,
             shell_code_memory: None,
             shell_code_arg_count: None,
-            #[cfg(target_arch = "x86_64")]
-            function_address,
-            #[cfg(target_arch = "x86")]
             function_address,
             dw64_ret: false,
             timeout: Some(Duration::from_secs(5)),
             yapi_arch,
             _phantom: PhantomData,
         })
+    }
+
+    pub fn new(
+        target_process: HANDLE,
+        module_name: &str,
+        func_name: &str,
+        is_64bit_func: bool,
+    ) -> Result<Self> {
+        let yapi_arch = Self::detect_yapi_arch(target_process, is_64bit_func)?;
+        let process_handle = ProcessHandle::new(target_process, yapi_arch)?;
+
+        let module_info = if yapi_arch.func_arch == Architecture::X64 {
+            process_handle.get_module_handle_64(module_name)?
+        } else {
+            process_handle.get_module_handle(module_name)?
+        };
+        let module_display = module_info.name.clone();
+
+        Self::construct(
+            process_handle,
+            yapi_arch,
+            module_info.base_address,
+            module_display,
+            func_name,
+        )
+    }
+
+    pub fn new_with_module_base(
+        target_process: HANDLE,
+        module_base: u64,
+        func_name: &str,
+        is_64bit_func: bool,
+    ) -> Result<Self> {
+        let yapi_arch = Self::detect_yapi_arch(target_process, is_64bit_func)?;
+        let process_handle = ProcessHandle::new(target_process, yapi_arch)?;
+
+        Self::construct(
+            process_handle,
+            yapi_arch,
+            module_base,
+            format!("{module_base:#x}"),
+            func_name,
+        )
+    }
+
+    pub fn new_ntdll_64(target_process: HANDLE, func_name: &str) -> Result<Self> {
+        let yapi_arch = Self::detect_yapi_arch(target_process, true)?;
+        let process_handle = ProcessHandle::new(target_process, yapi_arch)?;
+        let ntdll_base = process_handle.get_ntdll_64()?;
+
+        Self::construct(
+            process_handle,
+            yapi_arch,
+            ntdll_base,
+            "ntdll.dll(64-bit)".to_string(),
+            func_name,
+        )
     }
 
     pub fn call_function(&mut self, params: &[u64]) -> Result<R> {
@@ -189,51 +231,62 @@ where
     }
 
     unsafe fn execute_remote_thread(&mut self, param_address: *mut c_void) -> Result<R> {
-        #[cfg(target_arch = "x86_64")]
-        let shell_code_addr = self.shell_code_memory.as_ref().unwrap().address().as_ptr() as u64;
-
         let thread_handle = match (self.yapi_arch.func_arch, self.yapi_arch.target_proc_arch) {
-            (Architecture::X64, _) => {
+            (Architecture::X64, Architecture::X64) => unsafe {
+                let start_address =
+                    self.shell_code_memory.as_ref().unwrap().address().as_ptr() as u64;
+
+                #[cfg(debug_assertions)]
+                println!("func is 64bit, shell_code_addr: 0x{start_address:X}");
+
                 #[cfg(target_arch = "x86")]
                 {
-                    return Err(YapiError::Custom(
-                        "calling a 64-bit function requires a 64-bit injector process".to_string(),
-                    ));
+                    crate::utils::x64_gate::create_remote_thread_64(
+                        self.target_process_handle.as_raw(),
+                        start_address,
+                        param_address as u64,
+                    )?
                 }
 
                 #[cfg(target_arch = "x86_64")]
-                unsafe {
-                    #[cfg(debug_assertions)]
-                    println!("host is 64bit func is 64");
-                    println!("shell_code_addr: 0x{:X}", shell_code_addr);
-
+                {
                     CreateRemoteThread(
                         self.target_process_handle.as_raw(),
                         None,
                         0,
-                        Some(std::mem::transmute(shell_code_addr)),
+                        Some(std::mem::transmute(start_address)),
                         Some(param_address),
                         0,
                         None,
                     )?
                 }
+            },
+            (Architecture::X64, Architecture::X86) => {
+                return Err(YapiError::Custom(
+                    "calling a 64-bit function inside a WOW64 target process is not supported: \
+                     threads in WOW64 processes always start in 32-bit mode"
+                        .to_string(),
+                ));
             }
             (Architecture::X86, Architecture::X64) => {
                 return Err(YapiError::Custom(
                     "cannot call a 32-bit function in a 64-bit process".to_string(),
                 ));
             }
-            (Architecture::X86, Architecture::X86) => {
-                #[cfg(target_arch = "x86_64")]
-                unsafe {
-                    #[cfg(debug_assertions)]
-                    println!("host is 64bit func is wow32");
+            (Architecture::X86, Architecture::X86) => unsafe {
+                let start_address =
+                    self.shell_code_memory.as_ref().unwrap().address().as_ptr() as u64;
 
+                #[cfg(debug_assertions)]
+                println!("func is 32bit, shell_code_addr: 0x{start_address:X}");
+
+                #[cfg(target_arch = "x86_64")]
+                {
                     CreateRemoteThread(
                         self.target_process_handle.as_raw(),
                         None,
                         0,
-                        Some(std::mem::transmute(shell_code_addr)),
+                        Some(std::mem::transmute(start_address)),
                         Some(param_address),
                         0,
                         None,
@@ -241,18 +294,11 @@ where
                 }
 
                 #[cfg(target_arch = "x86")]
-                unsafe {
-                    #[cfg(debug_assertions)]
-                    println!("host is 32bit func is 32");
-
-                    self.target_process_handle.create_thread(
-                        false,
-                        None,
-                        self.shell_code_memory.as_ref().unwrap().address().as_ptr() as u64,
-                        param_address as u64,
-                    )?
+                {
+                    self.target_process_handle
+                        .create_thread(false, None, start_address, param_address as u64)?
                 }
-            }
+            },
         };
 
         let timeout_ms = self
@@ -387,6 +433,25 @@ where
 
             Ok(mbi)
         }
+    }
+
+    pub fn virtual_protect(
+        &self,
+        address: u64,
+        size: usize,
+        protect: PAGE_PROTECTION_FLAGS,
+    ) -> Result<PAGE_PROTECTION_FLAGS> {
+        let mut old_protect = PAGE_PROTECTION_FLAGS(0);
+        unsafe {
+            VirtualProtectEx(
+                self.target_process_handle.as_raw(),
+                address as *const c_void,
+                size,
+                protect,
+                &mut old_protect,
+            )?;
+        }
+        Ok(old_protect)
     }
 
     pub fn enum_modules(&self) -> Result<Vec<ModuleInfo>> {

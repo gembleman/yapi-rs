@@ -6,11 +6,46 @@ use std::{
 };
 use windows::Win32::{
     Foundation::{HANDLE, NTSTATUS},
-    System::{Diagnostics::Debug::ReadProcessMemory, LibraryLoader::{GetModuleHandleW, GetProcAddress}},
+    System::{
+        Diagnostics::Debug::ReadProcessMemory,
+        LibraryLoader::{GetModuleHandleW, GetProcAddress},
+    },
 };
+#[cfg(target_arch = "x86_64")]
+use windows::Win32::System::Diagnostics::Debug::WriteProcessMemory;
 use windows::core::{PCSTR, w};
 
 use super::nt_success;
+
+static SELF_REAL_HANDLE: LazyLock<usize> = LazyLock::new(|| {
+    unsafe {
+        let pseudo = windows::Win32::System::Threading::GetCurrentProcess();
+        let pid = windows::Win32::System::Threading::GetProcessId(pseudo);
+        windows::Win32::System::Threading::OpenProcess(
+            windows::Win32::System::Threading::PROCESS_ALL_ACCESS,
+            false,
+            pid,
+        )
+        .map(|h| h.0 as usize)
+        .unwrap_or(0)
+    }
+});
+
+pub(crate) unsafe fn ensure_real_handle(process: HANDLE) -> HANDLE {
+    unsafe {
+        if process.0.is_null() || process == windows::Win32::System::Threading::GetCurrentProcess()
+        {
+            let cached = *SELF_REAL_HANDLE;
+            if cached != 0 {
+                HANDLE(cached as *mut core::ffi::c_void)
+            } else {
+                process
+            }
+        } else {
+            process
+        }
+    }
+}
 
 pub trait MemoryReader {
     fn read<T: Sized>(&self, address: u64) -> Result<T>;
@@ -186,6 +221,15 @@ type NtWow64ReadVirtualMemory64Fn = unsafe extern "system" fn(
     bytes_read: *mut u64,
 ) -> NTSTATUS;
 
+#[cfg(target_arch = "x86")]
+type NtWow64WriteVirtualMemory64Fn = unsafe extern "system" fn(
+    process_handle: HANDLE,
+    base_address: u64,
+    buffer: *const c_void,
+    buffer_size: u64,
+    bytes_written: *mut u64,
+) -> NTSTATUS;
+
 unsafe fn resolve_ntdll_function<F>(name: &[u8]) -> Option<F> {
     unsafe {
         let ntdll = GetModuleHandleW(w!("ntdll.dll")).ok()?;
@@ -206,6 +250,10 @@ static NT_QUERY_PROCESS_INFO_64: LazyLock<Option<NtQueryProcessInformationFn>> =
 static NT_WOW64_READ_VIRTUAL_MEMORY_64: LazyLock<Option<NtWow64ReadVirtualMemory64Fn>> =
     LazyLock::new(|| unsafe { resolve_ntdll_function(b"NtWow64ReadVirtualMemory64\0") });
 
+#[cfg(target_arch = "x86")]
+static NT_WOW64_WRITE_VIRTUAL_MEMORY_64: LazyLock<Option<NtWow64WriteVirtualMemory64Fn>> =
+    LazyLock::new(|| unsafe { resolve_ntdll_function(b"NtWow64WriteVirtualMemory64\0") });
+
 const PROCESS_BASIC_INFORMATION_CLASS: u32 = 0;
 
 pub unsafe fn nt_wow64_query_information_process64(
@@ -219,10 +267,10 @@ pub unsafe fn nt_wow64_query_information_process64(
         ));
     };
 
-    let mut pbi: ProcessBasicInformation64 = zeroed();
+    let mut pbi: ProcessBasicInformation64 = unsafe { zeroed() };
     let status = unsafe {
         func(
-            process,
+            ensure_real_handle(process),
             PROCESS_BASIC_INFORMATION_CLASS,
             &mut pbi as *mut ProcessBasicInformation64 as *mut c_void,
             std::mem::size_of::<ProcessBasicInformation64>() as u32,
@@ -254,7 +302,8 @@ pub unsafe fn nt_wow64_read_virtual_memory64(
             ));
         };
 
-        let status = unsafe { func(process.into(), base_address, buffer, buffer_size, bytes_read) };
+        let process = ensure_real_handle(process.into());
+        let status = unsafe { func(process, base_address, buffer, buffer_size, bytes_read) };
         if !nt_success(status) {
             return Err(YapiError::Memory(MemoryError::ReadFailed {
                 address: base_address,
@@ -277,6 +326,52 @@ pub unsafe fn nt_wow64_read_virtual_memory64(
             .map_err(YapiError::Windows)?;
         }
         *bytes_read = bytes_read_32 as u64;
+    }
+
+    Ok(())
+}
+
+pub unsafe fn nt_wow64_write_virtual_memory64(
+    process: ProcessHandleWrapper,
+    base_address: u64,
+    buffer: *const c_void,
+    buffer_size: u64,
+    bytes_written: *mut u64,
+) -> Result<()> {
+    #[cfg(target_arch = "x86")]
+    {
+        let func = *NT_WOW64_WRITE_VIRTUAL_MEMORY_64;
+        let Some(func) = func else {
+            return Err(YapiError::Custom(
+                "NtWow64WriteVirtualMemory64 is not available (requires a 64-bit OS)".to_string(),
+            ));
+        };
+
+        let process = ensure_real_handle(process.into());
+        let status =
+            unsafe { func(process, base_address, buffer, buffer_size, bytes_written) };
+        if !nt_success(status) {
+            return Err(YapiError::Memory(MemoryError::WriteFailed {
+                address: base_address,
+                size: buffer_size as usize,
+            }));
+        }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    {
+        let mut bytes_written_32 = 0usize;
+        unsafe {
+            WriteProcessMemory(
+                process.into(),
+                base_address as *const c_void,
+                buffer,
+                buffer_size as usize,
+                Some(&mut bytes_written_32),
+            )
+            .map_err(YapiError::Windows)?;
+        }
+        *bytes_written = bytes_written_32 as u64;
     }
 
     Ok(())

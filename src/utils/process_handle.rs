@@ -161,6 +161,10 @@ impl ProcessHandle {
         }
     }
 
+    pub fn get_ntdll_64(&self) -> Result<u64> {
+        Ok(self.get_module_handle_64("ntdll.dll")?.base_address)
+    }
+
     pub fn get_module_handle_64(&self, module_name: &str) -> Result<ModuleInfo> {
         if module_name.is_empty() {
             return Err(YapiError::Process(ProcessError::ModuleNotFound {
