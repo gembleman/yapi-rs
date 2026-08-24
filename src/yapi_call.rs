@@ -9,9 +9,9 @@ use std::ffi::c_void;
 use std::marker::PhantomData;
 use std::mem::zeroed;
 use std::time::Duration;
-use windows::Win32::Foundation::WAIT_OBJECT_0;
+use windows::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
 use windows::Win32::{
-    Foundation::{CloseHandle, FALSE, HANDLE},
+    Foundation::{CloseHandle, FALSE, GetLastError, HANDLE},
     System::{
         Diagnostics::{Debug::ReadProcessMemory, ToolHelp::*},
         Memory::*,
@@ -305,19 +305,26 @@ where
 
         let timeout_ms = self
             .timeout
-            .map(|d| d.as_millis() as u32)
+            .map(|d| u32::try_from(d.as_millis()).unwrap_or(INFINITE))
             .unwrap_or(INFINITE);
 
         let _thread_guard = scopeguard::guard(thread_handle, |h| {
             let _ = unsafe { CloseHandle(h) };
         });
 
-        if unsafe { WaitForSingleObject(thread_handle, timeout_ms) } != WAIT_OBJECT_0 {
+        let wait = unsafe { WaitForSingleObject(thread_handle, timeout_ms) };
+        if wait != WAIT_OBJECT_0 {
             if let Some(sc) = self.shell_code_memory.as_mut() {
                 sc.dont_free();
             }
-            return Err(YapiError::Thread(ThreadError::TimeoutError {
-                ms: timeout_ms,
+            if wait == WAIT_TIMEOUT {
+                return Err(YapiError::Thread(ThreadError::TimeoutError {
+                    ms: timeout_ms,
+                }));
+            }
+            let last_error = unsafe { GetLastError() };
+            return Err(YapiError::Thread(ThreadError::WaitFailed {
+                reason: format!("GetLastError=0x{:08X}", last_error.0),
             }));
         }
 
@@ -470,25 +477,24 @@ where
             let mut me32: MODULEENTRY32W = zeroed();
             me32.dwSize = std::mem::size_of::<MODULEENTRY32W>() as u32;
 
-            if Module32FirstW(snapshot, &mut me32).is_ok() {
-                loop {
-                    let module_name = String::from_utf16_lossy(
-                        &me32.szModule[..me32
-                            .szModule
-                            .iter()
-                            .position(|&c| c == 0)
-                            .unwrap_or(me32.szModule.len())],
-                    );
+            Module32FirstW(snapshot, &mut me32)?;
+            loop {
+                let module_name = String::from_utf16_lossy(
+                    &me32.szModule[..me32
+                        .szModule
+                        .iter()
+                        .position(|&c| c == 0)
+                        .unwrap_or(me32.szModule.len())],
+                );
 
-                    modules.push(ModuleInfo {
-                        base_address: me32.modBaseAddr as u64,
-                        size: me32.modBaseSize,
-                        name: module_name.into(),
-                    });
+                modules.push(ModuleInfo {
+                    base_address: me32.modBaseAddr as u64,
+                    size: me32.modBaseSize,
+                    name: module_name.into(),
+                });
 
-                    if !Module32NextW(snapshot, &mut me32).is_ok() {
-                        break;
-                    }
+                if !Module32NextW(snapshot, &mut me32).is_ok() {
+                    break;
                 }
             }
 

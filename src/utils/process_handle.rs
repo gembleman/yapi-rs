@@ -38,8 +38,13 @@ impl ProcessHandle {
     pub fn new(handle: HANDLE, yapi_arch: YapiArch) -> Result<Self> {
         let current_pseudo = unsafe { GetCurrentProcess() };
         let handle = if handle.0.is_null() || handle == current_pseudo {
-            let pid = unsafe { GetProcessId(current_pseudo) };
-            unsafe { OpenProcess(PROCESS_ALL_ACCESS, false, pid)? }
+            match crate::utils::memory_reader::self_real_handle() {
+                Some(real) => real,
+                None => {
+                    let pid = unsafe { GetProcessId(current_pseudo) };
+                    unsafe { OpenProcess(PROCESS_ALL_ACCESS, false, pid)? }
+                }
+            }
         } else {
             handle
         };
@@ -196,7 +201,11 @@ impl ProcessHandle {
             peb.ldr + std::mem::offset_of!(PebLdrData64, in_load_order_module_list) as u64;
 
         let mut flink = ldr.in_load_order_module_list.flink;
-        while flink != 0 && flink != last_entry {
+        const MAX_LDR_ENTRIES: usize = 4096;
+        for _ in 0..MAX_LDR_ENTRIES {
+            if flink == 0 || flink == last_entry {
+                break;
+            }
             let head: LdrDataTableEntry64 = self.reader.read(flink)?;
 
             let maximum_length = unsafe { head.base_dll_name.header.fields.maximum_length } as usize;
@@ -306,16 +315,21 @@ impl ProcessHandle {
             ied.NumberOfNames as usize,
         )?;
 
+        let target = func_name.strip_suffix('\0').unwrap_or(func_name);
+
         for i in 0..ied.NumberOfNames {
-            let func: Vec<u8> = match self
-                .reader
-                .read_array(module_base + name_table[i as usize] as u64, func_name.len())
-            {
+            let candidate: Vec<u8> = match self.reader.read_array(
+                module_base + name_table[i as usize] as u64,
+                target.len() + 1,
+            ) {
                 Ok(v) => v,
                 Err(_) => continue,
             };
 
-            if func == func_name.as_bytes() {
+            if candidate.len() == target.len() + 1
+                && candidate[target.len()] == 0
+                && &candidate[..target.len()] == target.as_bytes()
+            {
                 let ord: u16 = match self.reader.read(
                     module_base + ied.AddressOfNameOrdinals as u64 + i as u64 * 2,
                 ) {

@@ -33,18 +33,27 @@ static SELF_REAL_HANDLE: LazyLock<usize> = LazyLock::new(|| {
 
 pub(crate) unsafe fn ensure_real_handle(process: HANDLE) -> HANDLE {
     unsafe {
-        if process.0.is_null() || process == windows::Win32::System::Threading::GetCurrentProcess()
-        {
-            let cached = *SELF_REAL_HANDLE;
-            if cached != 0 {
-                HANDLE(cached as *mut core::ffi::c_void)
-            } else {
-                process
-            }
+        if let Some(real) = self_real_handle_or_none(process) {
+            real
         } else {
             process
         }
     }
+}
+
+fn self_real_handle_or_none(process: HANDLE) -> Option<HANDLE> {
+    let is_pseudo = process.0.is_null()
+        || unsafe { process == windows::Win32::System::Threading::GetCurrentProcess() };
+    if is_pseudo {
+        self_real_handle()
+    } else {
+        None
+    }
+}
+
+pub(crate) fn self_real_handle() -> Option<HANDLE> {
+    let cached = *SELF_REAL_HANDLE;
+    (cached != 0).then(|| HANDLE(cached as *mut core::ffi::c_void))
 }
 
 pub trait MemoryReader {

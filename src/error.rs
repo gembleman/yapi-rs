@@ -53,6 +53,9 @@ pub enum ThreadError {
 
     #[error("Thread operation timed out after {ms}ms")]
     TimeoutError { ms: u32 },
+
+    #[error("Waiting for remote thread failed: {reason}")]
+    WaitFailed { reason: String },
 }
 
 impl From<MemoryError> for YapiError {
