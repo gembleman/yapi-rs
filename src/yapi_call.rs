@@ -87,7 +87,11 @@ where
         #[cfg(debug_assertions)]
         println!("Looking for module {} ({:?})", module_name, func_arch);
 
-        let module_info = target_process_handle.get_module_handle(module_name)?;
+        let module_info = if func_arch == Architecture::X64 {
+            target_process_handle.get_module_handle_64(module_name)?
+        } else {
+            target_process_handle.get_module_handle(module_name)?
+        };
         let function_address =
             target_process_handle.get_proc_address(module_info.base_address, func_name)?;
 

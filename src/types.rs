@@ -1,5 +1,5 @@
 ﻿use crate::YapiError;
-use windows::Win32::Foundation::HANDLE;
+use windows::Win32::Foundation::{HANDLE, NTSTATUS};
 
 pub type Result<T> = std::result::Result<T, YapiError>;
 
@@ -53,6 +53,92 @@ pub struct ModuleInfo {
     pub size: u32,
     pub name: String,
 }
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct UnicodeString64 {
+    pub header: UnicodeStringHeader,
+    pub buffer: u64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub union UnicodeStringHeader {
+    pub fields: UnicodeStringFields,
+    pub dummy: u64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct UnicodeStringFields {
+    pub length: u16,
+    pub maximum_length: u16,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct ListEntry64 {
+    pub flink: u64,
+    pub blink: u64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Peb64 {
+    pub dummy01: u64,
+    pub mutant: u64,
+    pub image_base_address: u64,
+    pub ldr: u64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct PebLdrData64 {
+    pub length: u32,
+    pub initialized: u32,
+    pub ss_handle: u64,
+    pub in_load_order_module_list: ListEntry64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct LdrDataTableEntry64 {
+    pub in_load_order_links: ListEntry64,
+    pub in_memory_order_links: ListEntry64,
+    pub in_initialization_order_links: ListEntry64,
+    pub dll_base: u64,
+    pub entry_point: u64,
+    pub size_of_image: u32,
+    pub __pad0: u32,
+    pub full_dll_name: UnicodeString64,
+    pub base_dll_name: UnicodeString64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct ProcessBasicInformation64 {
+    pub exit_status: NTSTATUS,
+    pub reserved0: u32,
+    pub peb_base_address: u64,
+    pub affinity_mask: u64,
+    pub base_priority: u32,
+    pub reserved1: u32,
+    pub unique_process_id: u64,
+    pub inherited_from_unique_process_id: u64,
+}
+
+const _: () = {
+    assert!(std::mem::size_of::<UnicodeString64>() == 16);
+    assert!(std::mem::size_of::<ListEntry64>() == 16);
+    assert!(std::mem::offset_of!(Peb64, ldr) == 0x18);
+    assert!(std::mem::offset_of!(PebLdrData64, in_load_order_module_list) == 0x10);
+    assert!(std::mem::offset_of!(LdrDataTableEntry64, dll_base) == 0x30);
+    assert!(std::mem::offset_of!(LdrDataTableEntry64, size_of_image) == 0x40);
+    assert!(std::mem::offset_of!(LdrDataTableEntry64, full_dll_name) == 0x48);
+    assert!(std::mem::offset_of!(LdrDataTableEntry64, base_dll_name) == 0x58);
+    assert!(std::mem::size_of::<ProcessBasicInformation64>() == 48);
+    assert!(std::mem::offset_of!(ProcessBasicInformation64, peb_base_address) == 8);
+};
 
 #[derive(Debug, Clone, Copy)]
 pub struct YapiArch {

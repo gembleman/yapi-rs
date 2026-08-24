@@ -36,8 +36,10 @@ pub struct ProcessHandle {
 
 impl ProcessHandle {
     pub fn new(handle: HANDLE, yapi_arch: YapiArch) -> Result<Self> {
-        let handle = if handle.0.is_null() {
-            unsafe { GetCurrentProcess() }
+        let current_pseudo = unsafe { GetCurrentProcess() };
+        let handle = if handle.0.is_null() || handle == current_pseudo {
+            let pid = unsafe { GetProcessId(current_pseudo) };
+            unsafe { OpenProcess(PROCESS_ALL_ACCESS, false, pid)? }
         } else {
             handle
         };
@@ -158,6 +160,70 @@ impl ProcessHandle {
             })),
         }
     }
+
+    pub fn get_module_handle_64(&self, module_name: &str) -> Result<ModuleInfo> {
+        if module_name.is_empty() {
+            return Err(YapiError::Process(ProcessError::ModuleNotFound {
+                name: String::from("<empty>"),
+            }));
+        }
+
+        match self.get_module_handle_64_with_peb(module_name) {
+            Ok(info) => Ok(info),
+            Err(_) => Err(YapiError::Process(ProcessError::ModuleNotFound {
+                name: module_name.to_string(),
+            })),
+        }
+    }
+
+    fn get_module_handle_64_with_peb(&self, module_name: &str) -> Result<ModuleInfo> {
+        let pbi = unsafe { nt_wow64_query_information_process64(self.as_raw())? };
+
+        let peb: Peb64 = self.reader.read(pbi.peb_base_address)?;
+        if peb.ldr == 0 {
+            return Err(YapiError::Memory(MemoryError::OperationFailed {
+                operation: "get_module_handle_64: target PEB has no loader data".into(),
+            }));
+        }
+
+        let ldr: PebLdrData64 = self.reader.read(peb.ldr)?;
+
+        let last_entry =
+            peb.ldr + std::mem::offset_of!(PebLdrData64, in_load_order_module_list) as u64;
+
+        let mut flink = ldr.in_load_order_module_list.flink;
+        while flink != 0 && flink != last_entry {
+            let head: LdrDataTableEntry64 = self.reader.read(flink)?;
+
+            let maximum_length = unsafe { head.base_dll_name.header.fields.maximum_length } as usize;
+            let name_buffer = head.base_dll_name.buffer;
+
+            if maximum_length > 0
+                && maximum_length <= 520
+                && (maximum_length & 1) == 0
+                && name_buffer != 0
+            {
+                let chars: Vec<u16> = self.reader.read_array(name_buffer, maximum_length / 2)?;
+                let current_name = String::from_utf16_lossy(&chars)
+                    .trim_end_matches('\0')
+                    .to_string();
+
+                if current_name.to_uppercase() == module_name.to_uppercase() {
+                    return Ok(ModuleInfo {
+                        base_address: head.dll_base,
+                        size: head.size_of_image,
+                        name: current_name,
+                    });
+                }
+            }
+
+            flink = head.in_load_order_links.flink;
+        }
+
+        Err(YapiError::Process(ProcessError::ModuleNotFound {
+            name: module_name.to_string(),
+        }))
+    }
     fn get_module_handle_with_snapshot(&self, module_name: &str) -> Result<ModuleInfo> {
         unsafe {
             let process_id = GetProcessId(self.handle.into());
@@ -209,7 +275,7 @@ impl ProcessHandle {
         }
 
         let idh: IMAGE_DOS_HEADER = self.reader.read(module_base)?;
-        let idd = if self.yapi_arch.target_proc_arch == Architecture::X64 {
+        let idd = if self.yapi_arch.func_arch == Architecture::X64 {
             let inh64: IMAGE_NT_HEADERS64 = self.reader.read(module_base + idh.e_lfanew as u64)?;
             inh64.OptionalHeader.DataDirectory[0]
         } else {
