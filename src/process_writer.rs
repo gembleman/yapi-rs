@@ -29,8 +29,14 @@ impl ProcessWriter {
                 protect,
             );
 
-            let address = NonNull::new(address)
-                .ok_or_else(|| YapiError::Memory(MemoryError::AllocationFailed))?;
+            let address =
+                NonNull::new(address).ok_or(YapiError::Memory(MemoryError::AllocationFailed))?;
+            let writer = Self {
+                process: process.into(),
+                address,
+                size,
+                should_free: true,
+            };
 
             let mut written = 0u64;
             nt_wow64_write_virtual_memory64(
@@ -45,7 +51,6 @@ impl ProcessWriter {
             println!("Bytes written: {}, Expected: {}", written, size);
 
             if written != size as u64 {
-                let _ = VirtualFreeEx(process, address.as_ptr(), 0, MEM_RELEASE);
                 return Err(YapiError::Memory(MemoryError::WriteFailed {
                     address: address.as_ptr() as u64,
                     size,
@@ -59,12 +64,7 @@ impl ProcessWriter {
                 address.as_ptr() as u64
             );
 
-            Ok(Self {
-                process: process.into(),
-                address,
-                size,
-                should_free: true,
-            })
+            Ok(writer)
         }
     }
 
