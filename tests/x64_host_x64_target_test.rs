@@ -164,6 +164,7 @@ fn test_get_process_id() -> Result<()> {
     }
 }
 
+#[cfg(target_arch = "x86_64")]
 #[test]
 fn test_module_enumeration() -> Result<()> {
     unsafe {
