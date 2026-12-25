@@ -43,10 +43,9 @@ pub unsafe fn find_explorer_process(target_process_name: &str) -> Result<(HANDLE
 
             if process_name.to_lowercase() == target_process_name {
                 let process = unsafe { OpenProcess(PROCESS_ALL_ACCESS, 0, pe32.th32ProcessID) };
-                if process.is_null() {
-                    continue;
+                if !process.is_null() {
+                    return Ok((process, pe32.th32ProcessID));
                 }
-                return Ok((process, pe32.th32ProcessID));
             }
 
             if unsafe { Process32NextW(snapshot, &mut pe32) } == 0 {
@@ -164,7 +163,6 @@ fn test_get_process_id() -> Result<()> {
     }
 }
 
-#[cfg(target_arch = "x86_64")]
 #[test]
 fn test_module_enumeration() -> Result<()> {
     unsafe {
@@ -188,7 +186,11 @@ fn test_module_enumeration() -> Result<()> {
             YapiArch::new(Architecture::X64, target_arch, target_arch),
         )?;
 
-        let module_info = handle.get_module_handle("kernel32.dll")?;
+        let module_info = if target_arch == Architecture::X64 {
+            handle.get_module_handle_64("kernel32.dll")?
+        } else {
+            handle.get_module_handle("kernel32.dll")?
+        };
         println!("kernel32.dll base address: {:#x}", module_info.base_address);
         assert!(module_info.base_address > 0);
 

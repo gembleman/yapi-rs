@@ -46,10 +46,9 @@ unsafe fn find_target_process(target_process_name: &str) -> Result<(HANDLE, u32)
 
             if process_name.to_lowercase() == target_process_name.to_lowercase() {
                 let process = unsafe { OpenProcess(PROCESS_ALL_ACCESS, 0, pe32.th32ProcessID) };
-                if process.is_null() {
-                    continue;
+                if !process.is_null() {
+                    return Ok((process, pe32.th32ProcessID));
                 }
-                return Ok((process, pe32.th32ProcessID));
             }
 
             if unsafe { Process32NextW(snapshot, &mut pe32) } == 0 {
