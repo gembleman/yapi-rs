@@ -410,11 +410,13 @@ where
                 .join(" ")
         );
 
-        self.shell_code_memory = Some(ProcessWriter::new(
-            self.target_process_handle.as_raw(),
-            &code,
-            PAGE_EXECUTE_READWRITE,
-        )?);
+        self.shell_code_memory = Some(unsafe {
+            ProcessWriter::new(
+                self.target_process_handle.as_raw(),
+                &code,
+                PAGE_EXECUTE_READWRITE,
+            )?
+        });
         self.shell_code_arg_count = Some(arg_count);
 
         #[cfg(debug_assertions)]
@@ -450,7 +452,7 @@ where
             }
         }
 
-        ProcessWriter::new(self.target_process_handle.as_raw(), &buffer, PAGE_READWRITE)
+        unsafe { ProcessWriter::new(self.target_process_handle.as_raw(), &buffer, PAGE_READWRITE) }
     }
     pub fn set_dw64_ret(mut self, dw64_ret: bool) -> Self {
         self.dw64_ret = dw64_ret;

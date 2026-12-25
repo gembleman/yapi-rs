@@ -18,7 +18,11 @@ pub struct ProcessWriter {
 }
 
 impl ProcessWriter {
-    pub fn new(process: HANDLE, content: &[u8], protect: PAGE_PROTECTION_FLAGS) -> Result<Self> {
+    pub unsafe fn new(
+        process: HANDLE,
+        content: &[u8],
+        protect: PAGE_PROTECTION_FLAGS,
+    ) -> Result<Self> {
         unsafe {
             let size = content.len();
             let address = VirtualAllocEx(
