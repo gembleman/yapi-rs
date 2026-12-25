@@ -35,7 +35,7 @@ where
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct YAPICall<R = u64> {
     pub target_process_handle: ProcessHandle,
     pub shell_code_memory: Option<ProcessWriter>,

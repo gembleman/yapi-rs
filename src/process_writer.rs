@@ -9,7 +9,7 @@ use windows_sys::Win32::{
     },
 };
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct ProcessWriter {
     pub process: ProcessHandleWrapper,
     pub address: NonNull<c_void>,
