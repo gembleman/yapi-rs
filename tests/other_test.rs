@@ -14,7 +14,7 @@ fn test_process_writer() {
 
         let success = windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory(
             process,
-            writer.address().as_ptr(),
+            writer.address() as *const c_void,
             read_back.as_mut_ptr() as *mut c_void,
             4,
             &mut bytes_read,
@@ -63,12 +63,12 @@ fn test_virtual_protect_on_self() {
         .unwrap();
 
         let old = call
-            .virtual_protect(writer.address().as_ptr() as u64, 4, PAGE_READONLY)
+            .virtual_protect(writer.address(), 4, PAGE_READONLY)
             .expect("virtual_protect failed");
         assert_eq!(old, PAGE_READWRITE);
 
         let restored = call
-            .virtual_protect(writer.address().as_ptr() as u64, 4, PAGE_READWRITE)
+            .virtual_protect(writer.address(), 4, PAGE_READWRITE)
             .expect("virtual_protect restore failed");
         assert_eq!(restored, PAGE_READONLY);
     }
@@ -189,5 +189,72 @@ fn test_call_64bit_function_in_native_x64_target() {
         assert!(r < 65536);
 
         assert_ne!(CloseHandle(handle), 0);
+    }
+}
+
+#[cfg(target_arch = "x86")]
+#[test]
+fn test_x64_target_with_full_low_address_space() {
+    use std::io::Read;
+    use std::os::windows::io::AsRawHandle;
+    use std::process::{Command, Stdio};
+    use windows_sys::Win32::System::Memory::{
+        MEM_RESERVE, PAGE_NOACCESS, PAGE_READONLY, VirtualAllocEx,
+    };
+    use yapi::YAPICall;
+
+    let system_root = std::env::var("SystemRoot").unwrap();
+    let mut child = scopeguard::guard(
+        Command::new(format!("{system_root}\\Sysnative\\cmd.exe"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap(),
+        |mut child| {
+            let _ = child.kill();
+            let _ = child.wait();
+        },
+    );
+    let mut first_output = [0u8; 1];
+    child
+        .stdout
+        .as_mut()
+        .unwrap()
+        .read_exact(&mut first_output)
+        .unwrap();
+    let process = child.as_raw_handle();
+
+    unsafe {
+        let mut size = 1usize << 30;
+        while size >= 1 << 12 {
+            while !VirtualAllocEx(process, std::ptr::null(), size, MEM_RESERVE, PAGE_NOACCESS)
+                .is_null()
+            {}
+            size >>= 1;
+        }
+
+        let writer = ProcessWriter::new(process, &[1, 2, 3, 4], PAGE_READWRITE).unwrap();
+        assert!(writer.address() > u32::MAX as u64);
+
+        let mut call =
+            YAPICall::<u64>::new_ntdll_64(process, "NtGetCurrentProcessorNumber").unwrap();
+        assert!(call.call_function(&[]).unwrap() < 65536);
+
+        let mut call = call.set_dw64_ret(true);
+        assert!(call.call_function(&[]).unwrap() < 65536);
+
+        let old = call
+            .virtual_protect(writer.address(), 4, PAGE_READONLY)
+            .unwrap();
+        assert_eq!(old, PAGE_READWRITE);
+        let old = call
+            .virtual_protect(writer.address(), 4, PAGE_READWRITE)
+            .unwrap();
+        assert_eq!(old, PAGE_READONLY);
+        assert!(call.virtual_query(writer.address()).is_err());
+
+        let released = writer.address();
+        drop(writer);
+        assert!(call.virtual_protect(released, 4, PAGE_READONLY).is_err());
     }
 }

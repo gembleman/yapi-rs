@@ -2,6 +2,8 @@
 
 mod process_handle;
 
+pub(crate) mod remote_memory;
+
 #[cfg(target_arch = "x86")]
 pub mod x64_gate;
 

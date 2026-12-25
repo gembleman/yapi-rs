@@ -13,10 +13,7 @@ use windows_sys::Win32::Foundation::{
     CloseHandle, GetLastError, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::System::{
-    Diagnostics::{Debug::ReadProcessMemory, ToolHelp::*},
-    Memory::*,
-    SystemInformation::*,
-    Threading::*,
+    Diagnostics::ToolHelp::*, Memory::*, SystemInformation::*, Threading::*,
 };
 
 fn result_from_thread_exit_code<R>(exit_code: u32) -> Result<R>
@@ -195,14 +192,14 @@ where
                     let mut buffer = vec![0u8; param_buffer.size];
                     let mut bytes_read = 0;
 
-                    let ok = ReadProcessMemory(
-                        self.target_process_handle.as_raw(),
-                        param_buffer.address().as_ptr(),
+                    let read = nt_wow64_read_virtual_memory64(
+                        self.target_process_handle.as_raw().into(),
+                        param_buffer.address(),
                         buffer.as_mut_ptr() as *mut c_void,
-                        buffer.len(),
+                        buffer.len() as u64,
                         &mut bytes_read,
                     );
-                    if ok != 0 { buffer } else { Vec::new() }
+                    if read.is_ok() { buffer } else { Vec::new() }
                 };
 
                 if buffer_bytes.is_empty() {
@@ -221,7 +218,7 @@ where
                 if let Some(shell_code_mem) = &self.shell_code_memory {
                     println!(
                         "Shell Code Memory Address: 0x{:X}",
-                        shell_code_mem.address().as_ptr() as u64
+                        shell_code_mem.address()
                     );
                     println!("Shell Code Size: {}", shell_code_mem.size);
                 }
@@ -232,11 +229,10 @@ where
     }
 
     unsafe fn execute_remote_thread(&mut self, param_buffer: &mut ProcessWriter) -> Result<R> {
-        let param_address = param_buffer.address().as_ptr();
+        let param_address = param_buffer.address();
         let thread_handle = match (self.yapi_arch.func_arch, self.yapi_arch.target_proc_arch) {
             (Architecture::X64, Architecture::X64) => unsafe {
-                let start_address =
-                    self.shell_code_memory.as_ref().unwrap().address().as_ptr() as u64;
+                let start_address = self.shell_code_memory.as_ref().unwrap().address();
 
                 #[cfg(debug_assertions)]
                 println!("func is 64bit, shell_code_addr: 0x{start_address:X}");
@@ -246,7 +242,7 @@ where
                     crate::utils::x64_gate::create_remote_thread_64(
                         self.target_process_handle.as_raw(),
                         start_address,
-                        param_address as u64,
+                        param_address,
                     )?
                 }
 
@@ -260,7 +256,7 @@ where
                             u64,
                             unsafe extern "system" fn(*mut c_void) -> u32,
                         >(start_address)),
-                        param_address,
+                        param_address as *const c_void,
                         0,
                         std::ptr::null_mut(),
                     );
@@ -283,8 +279,7 @@ where
                 ));
             }
             (Architecture::X86, Architecture::X86) => unsafe {
-                let start_address =
-                    self.shell_code_memory.as_ref().unwrap().address().as_ptr() as u64;
+                let start_address = self.shell_code_memory.as_ref().unwrap().address();
 
                 #[cfg(debug_assertions)]
                 println!("func is 32bit, shell_code_addr: 0x{start_address:X}");
@@ -299,7 +294,7 @@ where
                             u64,
                             unsafe extern "system" fn(*mut c_void) -> u32,
                         >(start_address)),
-                        param_address,
+                        param_address as *const c_void,
                         0,
                         std::ptr::null_mut(),
                     );
@@ -315,7 +310,7 @@ where
                         false,
                         None,
                         start_address,
-                        param_address as u64,
+                        param_address,
                     )?
                 }
             },
@@ -369,16 +364,14 @@ where
 
             let mut result: R = R::default();
             unsafe {
-                let ok = ReadProcessMemory(
-                    self.target_process_handle.as_raw(),
+                let mut bytes_read = 0;
+                nt_wow64_read_virtual_memory64(
+                    self.target_process_handle.as_raw().into(),
                     param_address,
                     &mut result as *mut R as *mut c_void,
-                    std::mem::size_of::<R>(),
-                    std::ptr::null_mut(),
-                );
-                if ok == 0 {
-                    return Err(YapiError::Windows(GetLastError()));
-                }
+                    std::mem::size_of::<R>() as u64,
+                    &mut bytes_read,
+                )?;
             }
             result
         };
@@ -422,7 +415,7 @@ where
         #[cfg(debug_assertions)]
         println!(
             "Shell code memory allocated at 0x{:X}",
-            self.shell_code_memory.as_ref().unwrap().address().as_ptr() as u64
+            self.shell_code_memory.as_ref().unwrap().address()
         );
 
         Ok(())
@@ -471,7 +464,7 @@ where
 
             if VirtualQueryEx(
                 self.target_process_handle.as_raw(),
-                address as *const c_void,
+                remote_memory::pointer_from_address(address)?,
                 &mut mbi,
                 size,
             ) == 0
@@ -489,20 +482,9 @@ where
         size: usize,
         protect: PAGE_PROTECTION_FLAGS,
     ) -> Result<PAGE_PROTECTION_FLAGS> {
-        let mut old_protect = 0;
         unsafe {
-            let ok = VirtualProtectEx(
-                self.target_process_handle.as_raw(),
-                address as *const c_void,
-                size,
-                protect,
-                &mut old_protect,
-            );
-            if ok == 0 {
-                return Err(YapiError::Windows(GetLastError()));
-            }
+            remote_memory::protect(self.target_process_handle.as_raw(), address, size, protect)
         }
-        Ok(old_protect)
     }
 
     pub fn enum_modules(&self) -> Result<Vec<ModuleInfo>> {

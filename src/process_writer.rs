@@ -1,18 +1,12 @@
-use crate::utils::nt_wow64_write_virtual_memory64;
+use crate::utils::{nt_wow64_write_virtual_memory64, remote_memory};
 use crate::{MemoryError, YapiError, types::*};
 use std::ffi::c_void;
-use std::ptr::NonNull;
-use windows_sys::Win32::{
-    Foundation::HANDLE,
-    System::Memory::{
-        MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_PROTECTION_FLAGS, VirtualAllocEx, VirtualFreeEx,
-    },
-};
+use windows_sys::Win32::{Foundation::HANDLE, System::Memory::PAGE_PROTECTION_FLAGS};
 
 #[derive(Debug)]
 pub struct ProcessWriter {
     pub process: ProcessHandleWrapper,
-    pub address: NonNull<c_void>,
+    pub address: u64,
     pub size: usize,
     pub should_free: bool,
 }
@@ -25,19 +19,9 @@ impl ProcessWriter {
     ) -> Result<Self> {
         unsafe {
             let size = content.len();
-            let address = VirtualAllocEx(
-                process,
-                std::ptr::null(),
-                size,
-                MEM_COMMIT | MEM_RESERVE,
-                protect,
-            );
-
-            let address =
-                NonNull::new(address).ok_or(YapiError::Memory(MemoryError::AllocationFailed))?;
             let writer = Self {
                 process: process.into(),
-                address,
+                address: remote_memory::allocate(process, size, protect)?,
                 size,
                 should_free: true,
             };
@@ -45,7 +29,7 @@ impl ProcessWriter {
             let mut written = 0u64;
             nt_wow64_write_virtual_memory64(
                 process.into(),
-                address.as_ptr() as u64,
+                writer.address,
                 content.as_ptr() as *const c_void,
                 size as u64,
                 &mut written,
@@ -56,17 +40,13 @@ impl ProcessWriter {
 
             if written != size as u64 {
                 return Err(YapiError::Memory(MemoryError::WriteFailed {
-                    address: address.as_ptr() as u64,
+                    address: writer.address,
                     size,
                 }));
             }
 
             #[cfg(debug_assertions)]
-            println!(
-                "Allocated {} bytes at 0x{:X}",
-                size,
-                address.as_ptr() as u64
-            );
+            println!("Allocated {} bytes at 0x{:X}", size, writer.address);
 
             Ok(writer)
         }
@@ -76,7 +56,7 @@ impl ProcessWriter {
         self.should_free = false;
     }
 
-    pub fn address(&self) -> NonNull<c_void> {
+    pub fn address(&self) -> u64 {
         self.address
     }
 }
@@ -84,9 +64,7 @@ impl ProcessWriter {
 impl Drop for ProcessWriter {
     fn drop(&mut self) {
         if self.should_free {
-            unsafe {
-                let _ = VirtualFreeEx(self.process.as_raw(), self.address.as_ptr(), 0, MEM_RELEASE);
-            }
+            let _ = unsafe { remote_memory::release(self.process.as_raw(), self.address) };
         }
     }
 }

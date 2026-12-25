@@ -20,8 +20,8 @@ pub enum YapiError {
 
 #[derive(Debug, Error)]
 pub enum MemoryError {
-    #[error("Failed to allocate memory")]
-    AllocationFailed,
+    #[error("Failed to allocate memory (code {code:#x})")]
+    AllocationFailed { code: u32 },
 
     #[error("Failed to read memory at {address:#x}, size: {size}")]
     ReadFailed { address: u64, size: usize },

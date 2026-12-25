@@ -174,15 +174,15 @@ fn test_wow64_injection() -> Result<()> {
 
         let params = vec![
             0u64,
-            message_mem.address().as_ptr() as u64,
-            caption_mem.address().as_ptr() as u64,
+            message_mem.address(),
+            caption_mem.address(),
             MB_OK as u64,
         ];
 
         println!("MessageBoxA parameters:");
         println!("  hWnd: NULL");
-        println!("  lpText: 0x{:X}", message_mem.address().as_ptr() as u64);
-        println!("  lpCaption: 0x{:X}", caption_mem.address().as_ptr() as u64);
+        println!("  lpText: 0x{:X}", message_mem.address());
+        println!("  lpCaption: 0x{:X}", caption_mem.address());
         println!("  uType: MB_OK ({})", MB_OK);
 
         println!("Executing MessageBoxA in target process...");
@@ -205,7 +205,7 @@ fn test_process_writer_wow64() -> Result<()> {
 
         let writer = ProcessWriter::new(process_handle, test_data.as_bytes(), PAGE_READWRITE)?;
 
-        let address = writer.address().as_ptr() as u64;
+        let address = writer.address();
         assert!(
             address < 0x100000000,
             "Memory allocated above 4GB in WOW64 process"

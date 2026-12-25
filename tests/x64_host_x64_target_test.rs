@@ -78,8 +78,8 @@ fn test_message_box() -> Result<()> {
         println!("Attempting to allocate memory for caption");
         let caption = ProcessWriter::new(process, caption_str.as_bytes(), PAGE_READWRITE)?;
 
-        let text_ptr = message.address().as_ptr() as u64;
-        let caption_ptr = caption.address().as_ptr() as u64;
+        let text_ptr = message.address();
+        let caption_ptr = caption.address();
 
         println!(
             "MessageBoxA text_ptr: 0x{:X}, caption_ptr: 0x{:X}",

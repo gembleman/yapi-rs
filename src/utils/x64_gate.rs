@@ -3,8 +3,11 @@
 use crate::{MemoryError, Result, YapiError};
 use std::sync::{LazyLock, Mutex};
 use windows_sys::Win32::{
-    Foundation::{HANDLE, NTSTATUS},
-    System::Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_EXECUTE_READWRITE, VirtualAlloc},
+    Foundation::{GetLastError, HANDLE, NTSTATUS},
+    System::Memory::{
+        MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_EXECUTE_READWRITE, PAGE_PROTECTION_FLAGS,
+        VirtualAlloc,
+    },
 };
 
 const X64_CALL: &[u8] = &[
@@ -43,7 +46,9 @@ unsafe fn build_gate() -> Result<X64GateFn> {
             PAGE_EXECUTE_READWRITE,
         );
         let Some(mem) = std::ptr::NonNull::new(mem) else {
-            return Err(YapiError::Memory(MemoryError::AllocationFailed));
+            return Err(YapiError::Memory(MemoryError::AllocationFailed {
+                code: GetLastError(),
+            }));
         };
         std::ptr::copy_nonoverlapping(X64_CALL.as_ptr(), mem.as_ptr() as *mut u8, X64_CALL.len());
         Ok(std::mem::transmute_copy(&mem))
@@ -63,22 +68,7 @@ fn cached_gate() -> Result<X64GateFn> {
 }
 
 fn resolve_local_ntdll_64_export(name: &[u8]) -> Option<u64> {
-    let pid = unsafe {
-        windows_sys::Win32::System::Threading::GetProcessId(
-            windows_sys::Win32::System::Threading::GetCurrentProcess(),
-        )
-    };
-    let handle = unsafe {
-        windows_sys::Win32::System::Threading::OpenProcess(
-            windows_sys::Win32::System::Threading::PROCESS_ALL_ACCESS,
-            0,
-            pid,
-        )
-    };
-    if handle.is_null() {
-        return None;
-    }
-
+    let handle = super::memory_reader::self_real_handle()?;
     let arch = crate::YapiArch::new(
         crate::Architecture::X64,
         crate::Architecture::X64,
@@ -92,6 +82,112 @@ fn resolve_local_ntdll_64_export(name: &[u8]) -> Option<u64> {
 
 static RTL_CREATE_USER_THREAD_64: LazyLock<Option<u64>> =
     LazyLock::new(|| resolve_local_ntdll_64_export(b"RtlCreateUserThread"));
+
+static NT_ALLOCATE_VIRTUAL_MEMORY_64: LazyLock<Option<u64>> =
+    LazyLock::new(|| resolve_local_ntdll_64_export(b"NtAllocateVirtualMemory"));
+
+static NT_FREE_VIRTUAL_MEMORY_64: LazyLock<Option<u64>> =
+    LazyLock::new(|| resolve_local_ntdll_64_export(b"NtFreeVirtualMemory"));
+
+static NT_PROTECT_VIRTUAL_MEMORY_64: LazyLock<Option<u64>> =
+    LazyLock::new(|| resolve_local_ntdll_64_export(b"NtProtectVirtualMemory"));
+
+unsafe fn call_ntdll_64(function: Option<u64>, name: &str, args: &[u64]) -> Result<NTSTATUS> {
+    let function =
+        function.ok_or_else(|| YapiError::Custom(format!("{name} not found in 64-bit ntdll")))?;
+    Ok(unsafe { x64_call(function, args) }? as u32 as NTSTATUS)
+}
+
+fn handle_argument(process: HANDLE) -> u64 {
+    super::memory_reader::ensure_real_handle(process) as usize as u64
+}
+
+fn pointer_argument<T>(value: &mut T) -> u64 {
+    value as *mut T as usize as u64
+}
+
+pub(crate) unsafe fn allocate_virtual_memory_64(
+    process: HANDLE,
+    size: u64,
+    protect: PAGE_PROTECTION_FLAGS,
+) -> Result<u64> {
+    let mut address = 0u64;
+    let mut region_size = size;
+    let zero_bits = 0;
+    let status = unsafe {
+        call_ntdll_64(
+            *NT_ALLOCATE_VIRTUAL_MEMORY_64,
+            "NtAllocateVirtualMemory",
+            &[
+                handle_argument(process),
+                pointer_argument(&mut address),
+                zero_bits,
+                pointer_argument(&mut region_size),
+                (MEM_COMMIT | MEM_RESERVE) as u64,
+                protect as u64,
+            ],
+        )
+    }?;
+    if !super::nt_success(status) || address == 0 {
+        return Err(YapiError::Memory(MemoryError::AllocationFailed {
+            code: status as u32,
+        }));
+    }
+    Ok(address)
+}
+
+pub(crate) unsafe fn free_virtual_memory_64(process: HANDLE, address: u64) -> Result<()> {
+    let mut base_address = address;
+    let mut whole_region = 0u64;
+    let status = unsafe {
+        call_ntdll_64(
+            *NT_FREE_VIRTUAL_MEMORY_64,
+            "NtFreeVirtualMemory",
+            &[
+                handle_argument(process),
+                pointer_argument(&mut base_address),
+                pointer_argument(&mut whole_region),
+                MEM_RELEASE as u64,
+            ],
+        )
+    }?;
+    memory_operation_result("NtFreeVirtualMemory", address, status)
+}
+
+pub(crate) unsafe fn protect_virtual_memory_64(
+    process: HANDLE,
+    address: u64,
+    size: u64,
+    protect: PAGE_PROTECTION_FLAGS,
+) -> Result<PAGE_PROTECTION_FLAGS> {
+    let mut base_address = address;
+    let mut region_size = size;
+    let mut old_protect: PAGE_PROTECTION_FLAGS = 0;
+    let status = unsafe {
+        call_ntdll_64(
+            *NT_PROTECT_VIRTUAL_MEMORY_64,
+            "NtProtectVirtualMemory",
+            &[
+                handle_argument(process),
+                pointer_argument(&mut base_address),
+                pointer_argument(&mut region_size),
+                protect as u64,
+                pointer_argument(&mut old_protect),
+            ],
+        )
+    }?;
+    memory_operation_result("NtProtectVirtualMemory", address, status)?;
+    Ok(old_protect)
+}
+
+fn memory_operation_result(name: &str, address: u64, status: NTSTATUS) -> Result<()> {
+    if super::nt_success(status) {
+        return Ok(());
+    }
+    Err(YapiError::Memory(MemoryError::OperationFailed {
+        operation: format!("{name} at {address:#x} failed with status {status:#x}"),
+    }))
+}
 
 pub unsafe fn x64_call(func: u64, args: &[u64]) -> Result<u64> {
     if args.len() > 10 {
