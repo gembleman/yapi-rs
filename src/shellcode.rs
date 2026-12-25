@@ -19,6 +19,8 @@ pub const X86_PATTERNS: [[u8; 7]; 3] = [
 
 pub const X86_OFFSETS: [u8; 3] = [0x08, 0x02, 0x11];
 
+const MAX_X86_ARG_COUNT: u8 = 16;
+
 pub const K_TMPL_X64: &[u8] = &[
     0x40, 0x53, 0x48, 0x83, 0xec, 0x20, 0x48, 0x8b, 0xd9, 0x48, 0x85, 0xc9, 0x74, 0x1d, 0x48, 0x83,
     0x39, 0x00, 0x48, 0x8b, 0x41, 0x08, 0x74, 0x0b, 0xff, 0xd0, 0x48, 0x89, 0x03, 0x48, 0x83, 0xc4,
@@ -129,7 +131,7 @@ impl ShellCodeBuilder {
                 self.make_x64_shell_code(cnt);
             }
             X86 => {
-                if cnt > 16 {
+                if cnt > MAX_X86_ARG_COUNT {
                     return Err(YapiError::Custom(
                         "Maximum 16 parameters supported for 32-bit functions".to_string(),
                     ));

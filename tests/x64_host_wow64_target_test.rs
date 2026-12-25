@@ -156,14 +156,10 @@ fn test_wow64_injection() -> Result<()> {
         };
         println!("Process handle opened successfully. PID: {}", process_id);
 
-        let mut message_box = YAPICall::<i32>::new(
-            process_handle,
-            "user32.dll",
-            "MessageBoxA",
-            false,
-        )?
-        .set_dw64_ret(false)
-        .with_timeout(Duration::from_secs(500000));
+        let mut message_box =
+            YAPICall::<i32>::new(process_handle, "user32.dll", "MessageBoxA", false)?
+                .set_dw64_ret(false)
+                .with_timeout(Duration::from_secs(500000));
 
         let message = "MessageBoxA : Hello from Rust YAPI!\0";
         let caption = "WOW64 Test\0";

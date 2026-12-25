@@ -253,20 +253,23 @@ pub unsafe fn create_remote_thread_64_suspended(
     let mut stack_size: u64 = 0;
     let process = super::memory_reader::ensure_real_handle(process);
 
+    let security_descriptor = 0;
+    let zero_bits = 0;
+    let client_id = 0;
     let status_raw = unsafe {
         x64_call(
             func,
             &[
                 process as usize as u64,
-                0,
+                security_descriptor,
                 suspended as u64,
-                0,
+                zero_bits,
                 &mut stack_size as *mut u64 as usize as u64,
                 &mut stack_size as *mut u64 as usize as u64,
                 start_address,
                 parameter,
                 &mut thread_handle as *mut u64 as usize as u64,
-                0,
+                client_id,
             ],
         )?
     } as u32;

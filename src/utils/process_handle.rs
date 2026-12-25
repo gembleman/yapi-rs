@@ -140,18 +140,23 @@ impl ProcessHandle {
             ));
         }
 
+        let security_descriptor = std::ptr::null();
+        let zero_bits = 0;
+        let default_reserved_stack_size = std::ptr::null_mut();
+        let client_id = std::ptr::null_mut();
+
         let status = unsafe {
             rtl_create_user_thread(
                 self.handle.into(),
-                std::ptr::null(),
+                security_descriptor,
                 create_suspended as u8,
-                0,
-                std::ptr::null_mut(),
+                zero_bits,
+                default_reserved_stack_size,
                 committed_stack_size_ptr,
                 start_address as usize,
                 parameter as usize,
                 &mut thread_handle,
-                std::ptr::null_mut(),
+                client_id,
             )
         };
 
@@ -212,13 +217,14 @@ impl ProcessHandle {
 
         let ldr: PebLdrData64 = self.reader.read(peb.ldr)?;
 
-        let last_entry =
+        let list_head_address =
             peb.ldr + std::mem::offset_of!(PebLdrData64, in_load_order_module_list) as u64;
 
         let mut flink = ldr.in_load_order_module_list.flink;
         const MAX_LDR_ENTRIES: usize = 4096;
+        const MAX_DLL_NAME_BYTES: usize = 520;
         for _ in 0..MAX_LDR_ENTRIES {
-            if flink == 0 || flink == last_entry {
+            if flink == 0 || flink == list_head_address {
                 break;
             }
             let head: LdrDataTableEntry64 = self.reader.read(flink)?;
@@ -228,7 +234,7 @@ impl ProcessHandle {
             let name_buffer = head.base_dll_name.buffer;
 
             if maximum_length > 0
-                && maximum_length <= 520
+                && maximum_length <= MAX_DLL_NAME_BYTES
                 && (maximum_length & 1) == 0
                 && name_buffer != 0
             {

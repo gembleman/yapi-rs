@@ -109,12 +109,7 @@ fn test_message_box() -> Result<()> {
         println!("  lpCaption: 0x{:X}", caption_ptr);
         println!("  uType: 0");
 
-        let result: i32 = msg_box_a.call_function(&[
-            0,
-            text_ptr,
-            caption_ptr,
-            0,
-        ])?;
+        let result: i32 = msg_box_a.call_function(&[0, text_ptr, caption_ptr, 0])?;
 
         println!("MessageBoxA result: {} (0x{:X})", result, result as u32);
 

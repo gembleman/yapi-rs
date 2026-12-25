@@ -16,6 +16,8 @@ use windows_sys::Win32::System::{
     Diagnostics::ToolHelp::*, Memory::*, SystemInformation::*, Threading::*,
 };
 
+const MAX_ARG_COUNT: usize = 6;
+
 fn result_from_thread_exit_code<R>(exit_code: u32) -> Result<R>
 where
     R: Copy + 'static + Default + std::fmt::Debug,
@@ -327,10 +329,7 @@ where
 
         let wait = unsafe { WaitForSingleObject(thread_handle, timeout_ms) };
         if wait != WAIT_OBJECT_0 {
-            param_buffer.dont_free();
-            if let Some(sc) = self.shell_code_memory.as_mut() {
-                sc.dont_free();
-            }
+            self.leak_memory_of_running_thread(param_buffer);
             if wait == WAIT_TIMEOUT {
                 return Err(YapiError::Thread(ThreadError::TimeoutError {
                     ms: timeout_ms,
@@ -379,8 +378,15 @@ where
         Ok(result)
     }
 
+    fn leak_memory_of_running_thread(&mut self, param_buffer: &mut ProcessWriter) {
+        param_buffer.dont_free();
+        if let Some(shell_code) = self.shell_code_memory.as_mut() {
+            shell_code.dont_free();
+        }
+    }
+
     fn init_shell_code(&mut self, arg_count: usize) -> Result<()> {
-        if arg_count > 6 {
+        if arg_count > MAX_ARG_COUNT {
             return Err(YapiError::Custom(
                 "Maximum 6 parameters supported".to_string(),
             ));
