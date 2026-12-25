@@ -204,7 +204,6 @@ fn test_process_writer_wow64() -> Result<()> {
         let test_data = "Test Data\0";
 
         let writer = ProcessWriter::new(process_handle, test_data.as_bytes(), PAGE_READWRITE)?;
-        assert!(writer.address().as_ptr() != std::ptr::null_mut());
 
         let address = writer.address().as_ptr() as u64;
         assert!(

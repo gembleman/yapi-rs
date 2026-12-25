@@ -18,7 +18,7 @@ use yapi::{
     Architecture, ProcessError, ProcessHandle, ProcessWriter, Result, YAPICall, YapiArch, YapiError,
 };
 
-pub unsafe fn find_explorer_process(target_process_name: &str) -> Result<(HANDLE, u32)> {
+unsafe fn find_explorer_process(target_process_name: &str) -> Result<(HANDLE, u32)> {
     let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
     if snapshot == INVALID_HANDLE_VALUE || snapshot.is_null() {
         return Err(YapiError::Process(ProcessError::OperationFailed {

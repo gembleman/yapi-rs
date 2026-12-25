@@ -84,7 +84,7 @@ fn resolve_local_ntdll_64_export(name: &[u8]) -> Option<u64> {
         crate::Architecture::X64,
         crate::Architecture::X64,
     );
-    let ph = crate::ProcessHandle::new(handle, arch).ok()?;
+    let ph = unsafe { crate::ProcessHandle::new(handle, arch) }.ok()?;
     let ntdll_base = ph.get_ntdll_64().ok()?;
     ph.get_proc_address(ntdll_base, core::str::from_utf8(name).ok()?)
         .ok()

@@ -118,14 +118,14 @@ where
         })
     }
 
-    pub fn new(
+    pub unsafe fn new(
         target_process: HANDLE,
         module_name: &str,
         func_name: &str,
         is_64bit_func: bool,
     ) -> Result<Self> {
         let yapi_arch = Self::detect_yapi_arch(target_process, is_64bit_func)?;
-        let process_handle = ProcessHandle::new(target_process, yapi_arch)?;
+        let process_handle = unsafe { ProcessHandle::new(target_process, yapi_arch) }?;
 
         let module_info = if yapi_arch.func_arch == Architecture::X64 {
             process_handle.get_module_handle_64(module_name)?
@@ -143,14 +143,14 @@ where
         )
     }
 
-    pub fn new_with_module_base(
+    pub unsafe fn new_with_module_base(
         target_process: HANDLE,
         module_base: u64,
         func_name: &str,
         is_64bit_func: bool,
     ) -> Result<Self> {
         let yapi_arch = Self::detect_yapi_arch(target_process, is_64bit_func)?;
-        let process_handle = ProcessHandle::new(target_process, yapi_arch)?;
+        let process_handle = unsafe { ProcessHandle::new(target_process, yapi_arch) }?;
 
         Self::construct(
             process_handle,
@@ -161,9 +161,9 @@ where
         )
     }
 
-    pub fn new_ntdll_64(target_process: HANDLE, func_name: &str) -> Result<Self> {
+    pub unsafe fn new_ntdll_64(target_process: HANDLE, func_name: &str) -> Result<Self> {
         let yapi_arch = Self::detect_yapi_arch(target_process, true)?;
-        let process_handle = ProcessHandle::new(target_process, yapi_arch)?;
+        let process_handle = unsafe { ProcessHandle::new(target_process, yapi_arch) }?;
         let ntdll_base = process_handle.get_ntdll_64()?;
 
         Self::construct(
@@ -175,7 +175,7 @@ where
         )
     }
 
-    pub fn call_function(&mut self, params: &[u64]) -> Result<R> {
+    pub unsafe fn call_function(&mut self, params: &[u64]) -> Result<R> {
         if self.function_address == 0 {
             return Err(YapiError::Process(ProcessError::OperationFailed {
                 operation: "call_function: function address is zero",
@@ -483,7 +483,7 @@ where
         }
     }
 
-    pub fn virtual_protect(
+    pub unsafe fn virtual_protect(
         &self,
         address: u64,
         size: usize,

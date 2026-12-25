@@ -35,7 +35,7 @@ pub struct ProcessHandle {
 }
 
 impl ProcessHandle {
-    pub fn new(handle: HANDLE, yapi_arch: YapiArch) -> Result<Self> {
+    pub unsafe fn new(handle: HANDLE, yapi_arch: YapiArch) -> Result<Self> {
         let current_pseudo = unsafe { GetCurrentProcess() };
         let handle = if handle.is_null() || handle == current_pseudo {
             match crate::utils::memory_reader::self_real_handle() {

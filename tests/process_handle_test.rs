@@ -5,7 +5,7 @@ use yapi::{Architecture, ProcessHandle, YapiArch};
 fn test_get_module_handle() {
     let yapi_arch = YapiArch::new(Architecture::X64, Architecture::X64, Architecture::X64);
     let handle = unsafe { GetCurrentProcess() };
-    let process_handle = ProcessHandle::new(handle, yapi_arch).unwrap();
+    let process_handle = unsafe { ProcessHandle::new(handle, yapi_arch) }.unwrap();
 
     let kernel32 = process_handle.get_module_handle("kernel32.dll").unwrap();
     assert_eq!(kernel32.name.to_uppercase(), "KERNEL32.DLL");
